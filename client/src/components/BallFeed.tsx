@@ -1,7 +1,8 @@
-import type { BallRecord } from '../types';
+import type { BallRecord, InningsSummaryRecord } from '../types';
 
 interface BallFeedProps {
   balls: BallRecord[];
+  summaries: InningsSummaryRecord[];
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -16,7 +17,7 @@ function outcomeBadge(ball: BallRecord): { text: string; className: string } {
   return { text: String(ball.totalRuns), className: 'badge-normal' };
 }
 
-export function BallFeed({ balls, loading, error, onRetry }: BallFeedProps) {
+export function BallFeed({ balls, summaries, loading, error, onRetry }: BallFeedProps) {
   if (loading) {
     return (
       <div className="panel-body">
@@ -47,33 +48,53 @@ export function BallFeed({ balls, loading, error, onRetry }: BallFeedProps) {
   }
 
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
+  const latestSummary = summaries[0] ?? null;
 
   return (
-    <ul className="ball-feed-list" aria-label="Ball by ball commentary">
-      {ordered.map((ball) => {
-        const badge = outcomeBadge(ball);
-        const overLabel = `${ball.over - 1}.${ball.ballInOver}`;
-        return (
-          <li key={ball.seq} className="ball-item">
-            <div className="ball-item-meta">
-              <span className="over-pill">{overLabel}</span>
-              <span className={`outcome-badge ${badge.className}`}>{badge.text}</span>
-              <span className="seq-pill">#{ball.seq}</span>
-            </div>
-            <div className="ball-item-content">
-              <div className="ball-actors">
-                <strong>{ball.bowler}</strong> to <strong>{ball.batter}</strong>
-                {ball.extrasType ? ` (${ball.extrasType})` : ''}
+    <div className="panel-stack">
+      {latestSummary && (
+        <aside className="innings-summary-card" aria-label="AI innings summary">
+          <div className="summary-head">
+            <span className="pill">AI Innings {latestSummary.innings} Summary</span>
+            <span className="muted">
+              {latestSummary.battingTeam} {latestSummary.runs}/{latestSummary.wickets} ({latestSummary.overs} ov)
+            </span>
+          </div>
+          <p className="summary-lead">{latestSummary.summary}</p>
+          <ul className="summary-highlights">
+            {latestSummary.highlights.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </aside>
+      )}
+
+      <ul className="ball-feed-list" aria-label="Ball by ball commentary">
+        {ordered.map((ball) => {
+          const badge = outcomeBadge(ball);
+          const overLabel = `${ball.over - 1}.${ball.ballInOver}`;
+          return (
+            <li key={ball.seq} className="ball-item">
+              <div className="ball-item-meta">
+                <span className="over-pill">{overLabel}</span>
+                <span className={`outcome-badge ${badge.className}`}>{badge.text}</span>
+                <span className="seq-pill">#{ball.seq}</span>
               </div>
-              <p className="ball-commentary">
-                {ball.commentary ?? (
-                  <span className="muted italic">Generating AI commentary…</span>
-                )}
-              </p>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+              <div className="ball-item-content">
+                <div className="ball-actors">
+                  <strong>{ball.bowler}</strong> to <strong>{ball.batter}</strong>
+                  {ball.extrasType ? ` (${ball.extrasType})` : ''}
+                </div>
+                <p className="ball-commentary">
+                  {ball.commentary ?? (
+                    <span className="muted italic">Generating AI commentary…</span>
+                  )}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

@@ -10,6 +10,7 @@ import type {
   BallRecord,
   ChatMessage,
   ConnectionStatus,
+  InningsSummaryRecord,
   LeaderboardEntry,
   MatchSummary,
   PredictionRecord,
@@ -22,6 +23,28 @@ type SideTab = 'predict' | 'chat' | 'ask';
 
 const STORAGE_TOKEN = 'kb_token';
 const STORAGE_USER = 'kb_user';
+const STORAGE_WICKET_ALERTS = 'kb_wicket_alerts';
+
+function cacheKey(kind: 'match' | 'balls' | 'summaries', matchId: string): string {
+  return `kb_offline_${kind}_${matchId}`;
+}
+
+function readOfflineCache<T>(key: string): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeOfflineCache(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 function loadStoredAuth(): { token: string | null; user: User | null } {
   try {
@@ -57,6 +80,7 @@ export function App() {
   const [matches, setMatches] = useState<MatchSummary[]>([]);
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallRecord[]>([]);
+  const [summaries, setSummaries] = useState<InningsSummaryRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -71,10 +95,77 @@ export function App() {
   const [chatError, setChatError] = useState<string | null>(null);
 
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('reconnecting');
+  const [offlineCacheNotice, setOfflineCacheNotice] = useState(false);
+  const [wicketBanner, setWicketBanner] = useState<string | null>(null);
+  const [wicketAlertsEnabled, setWicketAlertsEnabled] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_WICKET_ALERTS) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [activeTab, setActiveTab] = useState<MobileTab>('feed');
   const [simulating, setSimulating] = useState(false);
 
   const lastSeenSeqRef = useRef(0);
+  const initialHydratedSeqRef = useRef(0);
+
+  const notifyWicket = useCallback(
+    (ball: BallRecord) => {
+      const msg = `WICKET! ${ball.batter} out (${ball.wicketType ?? 'out'}) off ${ball.bowler}`;
+      setWicketBanner(msg);
+      window.setTimeout(() => {
+        setWicketBanner((prev) => (prev === msg ? null : prev));
+      }, 6000);
+
+      if (
+        !wicketAlertsEnabled ||
+        typeof Notification === 'undefined' ||
+        Notification.permission !== 'granted'
+      ) {
+        return;
+      }
+
+      if ('serviceWorker' in navigator) {
+        void navigator.serviceWorker.ready
+          .then((reg) =>
+            reg.showNotification('Krikbuzz Live — Wicket!', {
+              body: msg,
+              icon: '/icon.svg',
+              tag: `wicket-${ball.seq}`,
+            })
+          )
+          .catch(() => new Notification('Krikbuzz Live — Wicket!', { body: msg }));
+      } else {
+        new Notification('Krikbuzz Live — Wicket!', { body: msg });
+      }
+    },
+    [wicketAlertsEnabled]
+  );
+
+  const toggleWicketAlerts = async () => {
+    if (wicketAlertsEnabled) {
+      localStorage.setItem(STORAGE_WICKET_ALERTS, 'false');
+      setWicketAlertsEnabled(false);
+      return;
+    }
+
+    if (typeof Notification === 'undefined') {
+      setWicketBanner('Browser notifications are not supported here; in-app wicket alerts stay active.');
+      return;
+    }
+
+    const permission =
+      Notification.permission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission();
+    if (permission === 'granted') {
+      localStorage.setItem(STORAGE_WICKET_ALERTS, 'true');
+      setWicketAlertsEnabled(true);
+    } else {
+      setWicketBanner('Notification permission denied; in-app wicket alerts will still appear.');
+    }
+  };
 
   const loadMatches = useCallback(async () => {
     setLoadingMatch(true);
@@ -84,8 +175,19 @@ export function App() {
       setMatches(res.matches);
       const selected = res.matches.find((m) => m.id === matchId) ?? res.matches[0] ?? null;
       setMatch(selected);
+      if (selected) {
+        writeOfflineCache(cacheKey('match', matchId), selected);
+      }
+      setOfflineCacheNotice(false);
     } catch (err) {
-      setMatchError(err instanceof ApiError ? err.message : 'Failed to load match');
+      const cached = readOfflineCache<MatchSummary>(cacheKey('match', matchId));
+      if (cached) {
+        setMatch(cached);
+        setMatches([cached]);
+        setOfflineCacheNotice(true);
+      } else {
+        setMatchError(err instanceof ApiError ? err.message : 'Failed to load match');
+      }
     } finally {
       setLoadingMatch(false);
     }
@@ -98,16 +200,35 @@ export function App() {
       const res = await api.getBalls(matchId, 0);
       const recent = res.balls.slice(-250);
       setBalls(recent);
+      writeOfflineCache(cacheKey('balls', matchId), recent);
       if (recent.length > 0) {
         const maxSeq = recent[recent.length - 1].seq;
         if (maxSeq > lastSeenSeqRef.current) {
           lastSeenSeqRef.current = maxSeq;
         }
+        initialHydratedSeqRef.current = Math.max(initialHydratedSeqRef.current, maxSeq);
       }
     } catch (err) {
-      setBallsError(err instanceof ApiError ? err.message : 'Failed to load ball feed');
+      const cached = readOfflineCache<BallRecord[]>(cacheKey('balls', matchId));
+      if (cached && cached.length > 0) {
+        setBalls(cached);
+        setOfflineCacheNotice(true);
+      } else {
+        setBallsError(err instanceof ApiError ? err.message : 'Failed to load ball feed');
+      }
     } finally {
       setLoadingBalls(false);
+    }
+  }, [matchId]);
+
+  const loadSummaries = useCallback(async () => {
+    try {
+      const res = await api.getSummaries(matchId);
+      setSummaries(res.summaries);
+      writeOfflineCache(cacheKey('summaries', matchId), res.summaries);
+    } catch {
+      const cached = readOfflineCache<InningsSummaryRecord[]>(cacheKey('summaries', matchId));
+      if (cached) setSummaries(cached);
     }
   }, [matchId]);
 
@@ -152,11 +273,13 @@ export function App() {
 
   useEffect(() => {
     lastSeenSeqRef.current = 0;
+    initialHydratedSeqRef.current = 0;
     void loadMatches();
     void loadBalls();
+    void loadSummaries();
     void loadLeaderboard();
     void loadChat();
-  }, [loadMatches, loadBalls, loadLeaderboard, loadChat]);
+  }, [loadMatches, loadBalls, loadSummaries, loadLeaderboard, loadChat]);
 
   useEffect(() => {
     void loadMyPredictions();
@@ -165,33 +288,70 @@ export function App() {
   useMatchSocket({
     matchId,
     lastSeenSeqRef,
-    onStatusChange: setConnectionStatus,
-    onBall: useCallback((ball: BallRecord) => {
-      setBalls((prev) => mergeBalls(prev, ball));
-    }, []),
-    onCommentary: useCallback((seq: number, commentary: string) => {
-      setBalls((prev) =>
-        prev.map((b) => (b.seq === seq ? { ...b, commentary } : b))
-      );
-    }, []),
+    onStatusChange: (status) => {
+      setConnectionStatus(status);
+      if (status === 'live') {
+        setOfflineCacheNotice(false);
+      }
+    },
+    onBall: useCallback(
+      (ball: BallRecord) => {
+        setBalls((prev) => {
+          const next = mergeBalls(prev, ball);
+          writeOfflineCache(cacheKey('balls', matchId), next);
+          return next;
+        });
+        if (ball.isWicket && ball.seq > initialHydratedSeqRef.current) {
+          notifyWicket(ball);
+        }
+      },
+      [matchId, notifyWicket]
+    ),
+    onCommentary: useCallback(
+      (seq: number, commentary: string) => {
+        setBalls((prev) => {
+          const next = prev.map((b) => (b.seq === seq ? { ...b, commentary } : b));
+          writeOfflineCache(cacheKey('balls', matchId), next);
+          return next;
+        });
+      },
+      [matchId]
+    ),
     onChat: useCallback((message: ChatMessage) => {
       setChatMessages((prev) => {
         if (prev.some((m) => m.id === message.id)) return prev;
         return [...prev, message].slice(-80);
       });
     }, []),
-    onLeaderboard: useCallback((nextBoard: LeaderboardEntry[]) => {
-      setLeaderboard(nextBoard);
-      void loadMyPredictions();
-    }, [loadMyPredictions]),
-    onMatchUpdate: useCallback((updated: MatchSummary) => {
-      setMatch((prev) => {
-        if (prev && prev.currentCycle !== updated.currentCycle) {
-          void loadMyPredictions();
-        }
-        return updated;
-      });
-    }, [loadMyPredictions]),
+    onLeaderboard: useCallback(
+      (nextBoard: LeaderboardEntry[]) => {
+        setLeaderboard(nextBoard);
+        void loadMyPredictions();
+      },
+      [loadMyPredictions]
+    ),
+    onMatchUpdate: useCallback(
+      (updated: MatchSummary) => {
+        writeOfflineCache(cacheKey('match', matchId), updated);
+        setMatch((prev) => {
+          if (prev && prev.currentCycle !== updated.currentCycle) {
+            void loadMyPredictions();
+          }
+          return updated;
+        });
+      },
+      [loadMyPredictions, matchId]
+    ),
+    onInningsSummary: useCallback(
+      (summary: InningsSummaryRecord) => {
+        setSummaries((prev) => {
+          const next = [summary, ...prev].slice(0, 4);
+          writeOfflineCache(cacheKey('summaries', matchId), next);
+          return next;
+        });
+      },
+      [matchId]
+    ),
   });
 
   const handleAuthSuccess = (newToken: string, newUser: User) => {
@@ -254,6 +414,16 @@ export function App() {
               </label>
             )}
 
+            <button
+              type="button"
+              className={`btn btn-sm ${wicketAlertsEnabled ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => void toggleWicketAlerts()}
+              aria-pressed={wicketAlertsEnabled}
+              title="Toggle browser push notifications for wickets"
+            >
+              {wicketAlertsEnabled ? '🔔 Wicket Alerts On' : '🔕 Wicket Alerts'}
+            </button>
+
             <span
               className={`status-pill status-${connectionStatus}`}
               role="status"
@@ -287,6 +457,18 @@ export function App() {
       </header>
 
       <main className="main-container">
+        {offlineCacheNotice && (
+          <div className="banner banner-warn" role="status">
+            Offline mode — showing your last cached scorecard and recent deliveries.
+          </div>
+        )}
+
+        {wicketBanner && (
+          <div className="banner banner-wicket" role="alert">
+            🏏 {wicketBanner}
+          </div>
+        )}
+
         <Scoreboard
           match={match}
           balls={balls}
@@ -331,6 +513,7 @@ export function App() {
             </div>
             <BallFeed
               balls={balls}
+              summaries={summaries}
               loading={loadingBalls}
               error={ballsError}
               onRetry={() => void loadBalls()}

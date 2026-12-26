@@ -3,6 +3,7 @@ import type {
   BallRecord,
   ChatMessage,
   ConnectionStatus,
+  InningsSummaryRecord,
   LeaderboardEntry,
   MatchSummary,
 } from '../types';
@@ -16,6 +17,7 @@ interface UseMatchSocketOptions {
   onChat: (message: ChatMessage) => void;
   onLeaderboard: (leaderboard: LeaderboardEntry[]) => void;
   onMatchUpdate: (match: MatchSummary) => void;
+  onInningsSummary: (summary: InningsSummaryRecord) => void;
 }
 
 export function useMatchSocket({
@@ -27,6 +29,7 @@ export function useMatchSocket({
   onChat,
   onLeaderboard,
   onMatchUpdate,
+  onInningsSummary,
 }: UseMatchSocketOptions): void {
   const callbacksRef = useRef({
     onStatusChange,
@@ -35,6 +38,7 @@ export function useMatchSocket({
     onChat,
     onLeaderboard,
     onMatchUpdate,
+    onInningsSummary,
   });
 
   callbacksRef.current = {
@@ -44,6 +48,7 @@ export function useMatchSocket({
     onChat,
     onLeaderboard,
     onMatchUpdate,
+    onInningsSummary,
   };
 
   useEffect(() => {
@@ -94,6 +99,8 @@ export function useMatchSocket({
             callbacksRef.current.onLeaderboard(msg.leaderboard as LeaderboardEntry[]);
           } else if (msg.type === 'match_update' && msg.match) {
             callbacksRef.current.onMatchUpdate(msg.match as MatchSummary);
+          } else if (msg.type === 'innings_summary' && msg.summary) {
+            callbacksRef.current.onInningsSummary(msg.summary as InningsSummaryRecord);
           }
         } catch {
           // Ignore malformed event
