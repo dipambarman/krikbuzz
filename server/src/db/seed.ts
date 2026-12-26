@@ -20,7 +20,7 @@ export async function seedDatabase(): Promise<void> {
 
   await pool.query(
     `INSERT INTO matches (id, team_a, team_b, status, current_innings, current_cycle, overs_per_innings)
-     VALUES ('demo', 'India XI', 'Australia XI', 'live', 1, 1, 5)
-     ON CONFLICT (id) DO NOTHING`
+     VALUES ('demo', 'India XI', 'Australia XI', 'live', 1, 1, 50)
+     ON CONFLICT (id) DO UPDATE SET overs_per_innings = 50`
   );
 }

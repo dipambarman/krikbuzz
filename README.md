@@ -96,7 +96,7 @@ This runs:
 1. **Prediction Scoring ("10 for the right bucket, 3 for the next one")**:
    - "The next one" is interpreted as the **adjacent bucket**: `0-5` ↔ `6-10` (3 pts) and `6-10` ↔ `11+` (3 pts). `0-5` vs `11+` scores 0 pts.
 2. **Over Numbering & Lock Timing**:
-   - Overs are **1-indexed** (`1..5` per innings in `demo`). `GET /api/matches` exposes `openPredictionTarget: { innings, over }`.
+   - Overs are **1-indexed** (`1..50` per innings in `demo`). `GET /api/matches` exposes `openPredictionTarget: { innings, over }`.
    - Predictions lock the moment the **first ball** of `(match, cycle, innings, over)` is created (`409` thereafter).
 3. **Chat Rate Limit & Moderation Fail-Safe**:
    - Rate limit uses a per-user sliding window of **5 messages per 10 seconds**, returning `HTTP 429` with `Retry-After`.
@@ -104,7 +104,7 @@ This runs:
      - Default (`MODERATION_FAIL_MODE=strict_keyword`): fails safe by enforcing an extended deterministic abuse/spam-link blocklist so live chat remains available without letting explicit abuse through.
      - Optional (`MODERATION_FAIL_MODE=fail_closed`): rejects unverified messages with `HTTP 503`.
 4. **Always-Live `demo` Simulator & Retention**:
-   - `demo` emits a ball every `2500ms` (< 3s requirement) and loops indefinitely across 2-innings cycles (`5` overs/innings) by advancing `matches.current_cycle` while `balls.seq` (`BIGINT`) remains strictly monotonic forever.
+   - `demo` emits a ball every `2500ms` (< 3s requirement) and loops indefinitely across 2-innings cycles (`50` overs/innings) by advancing `matches.current_cycle` while `balls.seq` (`BIGINT`) remains strictly monotonic forever.
    - To keep long-running managed Postgres storage bounded, balls older than the latest `2,000` deliveries are pruned periodically.
 5. **Admin Account Provisioning**:
    - Seeded idempotently on server startup from `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME` environment variables. Signup always ignores client-supplied roles and assigns `fan`.

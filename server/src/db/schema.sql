@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS matches (
   status TEXT NOT NULL DEFAULT 'live' CHECK (status IN ('live', 'upcoming', 'completed')),
   current_innings INT NOT NULL DEFAULT 1,
   current_cycle INT NOT NULL DEFAULT 1,
-  overs_per_innings INT NOT NULL DEFAULT 5,
+  overs_per_innings INT NOT NULL DEFAULT 50,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
