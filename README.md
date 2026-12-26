@@ -1,0 +1,110 @@
+# Krikbuzz Live
+
+Real-time, mobile-first cricket match centre with sub-second WebSocket fan-out, gapless reconnect replay, AI commentary, over predictions with live leaderboard, moderated fan chat, and grounded match Q&A.
+
+---
+
+## Tech Stack
+
+- **Frontend**: React 19, Vite, TypeScript (`client/`)
+- **Backend**: Node.js, Express, `ws` WebSocket hub, TypeScript (`server/`)
+- **Database**: PostgreSQL (`pg` pool; local Docker Compose or Neon / Supabase)
+- **AI Layer**: Dual-provider wrapper supporting **Gemini** and **Groq** with strict timeouts and deterministic fallbacks
+
+---
+
+## Quick Start (Local Development)
+
+### 1. Environment Configuration
+Copy `.env.example` to `.env` and fill in your database and optional LLM credentials:
+
+```bash
+cp .env.example .env
+```
+
+Key variables:
+- `DATABASE_URL`: PostgreSQL connection string (defaults to `docker-compose.yml` local instance).
+- `PG_SSL`: Set `true` for managed cloud Postgres (Neon, Supabase, Render).
+- `JWT_SECRET`: Strong random secret for signing Bearer JWTs.
+- `ADMIN_EMAIL` / `ADMIN_PASSWORD`: Seeded admin credentials for `POST /api/matches/:id/simulate`.
+- `GEMINI_API_KEY` and/or `GROQ_API_KEY`: Free-tier LLM keys (`LLM_PROVIDER=auto` tries Gemini then Groq, and falls back deterministically if unconfigured or slow).
+
+### 2. Start PostgreSQL
+Using Docker Compose:
+```bash
+docker compose up -d
+```
+*(Or point `DATABASE_URL` in `.env` at an existing local PostgreSQL / Neon / Supabase instance.)*
+
+### 3. Install Dependencies
+```bash
+npm --prefix server install
+npm --prefix client install
+```
+
+### 4. Run Backend & Frontend
+In terminal 1 (API + WebSocket hub + `demo` ball simulator on `http://localhost:4000`):
+```bash
+npm run dev
+```
+
+In terminal 2 (React mobile-first UI on `http://localhost:5173`, proxying `/api` and `/ws` to port `4000`):
+```bash
+npm run dev:client
+```
+
+### 5. Production Build & Single-Process Start
+```bash
+npm run build
+npm start
+```
+Express serves both the API/WebSocket server and the compiled `client/dist` static bundle on `PORT`.
+
+---
+
+## Running Tests
+
+```bash
+npm test
+```
+This runs:
+- `server/tests/cricket.test.ts` — Unit tests for legal-ball math, extras, run rate, prediction scoring (`10 / 3 / 0`), keyword moderation, commentary fallback, and AI numeric hallucination guardrails.
+- `server/tests/contract.test.ts` — End-to-end HTTP + WebSocket contract suite (auth/roles, 50 concurrent WS clients `< 1s` fan-out, reconnect replay deduplication, prediction locking/scoring, chat 429/422, and grounded Q&A). *(Skips automatically if PostgreSQL is unreachable at `DATABASE_URL`.)*
+
+---
+
+## API Contract Summary
+
+| Method & Path | Auth | Notes |
+| :--- | :--- | :--- |
+| `GET /api/health` | Public | Returns `{ "status": "ok" }` |
+| `POST /api/auth/signup` | Public | `{ email, password, name }` → `201 { token, user }` (`role` always `"fan"`) |
+| `POST /api/auth/login` | Public | `{ email, password }` → `200 { token, user }` |
+| `GET /api/matches` | Public | Lists matches including `demo` with live scoreboard & `openPredictionTarget` |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | Returns `{ balls: [...] }` with `seq > since`, ordered ascending |
+| `WS /ws?matchId=<id>&since=<seq>` | Public | Emits `{ type: "ball", seq, ... }`, `commentary`, `chat`, `leaderboard` |
+| `POST /api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`); `409` if locked or duplicate |
+| `GET /api/matches/:id/leaderboard` | Public | Returns `{ leaderboard: [...] }` ranked by points |
+| `POST /api/matches/:id/chat` | Bearer | `{ text }`; `429` above 5 msg/10s; `422` on abuse |
+| `POST /api/matches/:id/ask` | Bearer | `{ question }` → `{ answer }` grounded strictly in DB facts |
+| `POST /api/matches/:id/simulate` | Admin | Advances simulation (`403` for `fan`, `401` if unauthenticated) |
+
+---
+
+## Documented Assumptions & Design Decisions
+
+1. **Prediction Scoring ("10 for the right bucket, 3 for the next one")**:
+   - "The next one" is interpreted as the **adjacent bucket**: `0-5` ↔ `6-10` (3 pts) and `6-10` ↔ `11+` (3 pts). `0-5` vs `11+` scores 0 pts.
+2. **Over Numbering & Lock Timing**:
+   - Overs are **1-indexed** (`1..5` per innings in `demo`). `GET /api/matches` exposes `openPredictionTarget: { innings, over }`.
+   - Predictions lock the moment the **first ball** of `(match, cycle, innings, over)` is created (`409` thereafter).
+3. **Chat Rate Limit & Moderation Fail-Safe**:
+   - Rate limit uses a per-user sliding window of **5 messages per 10 seconds**, returning `HTTP 429` with `Retry-After`.
+   - Moderation runs a fast deterministic keyword/regex pre-filter first, then an LLM check (`2000ms` timeout). If the LLM service fails or times out:
+     - Default (`MODERATION_FAIL_MODE=strict_keyword`): fails safe by enforcing an extended deterministic abuse/spam-link blocklist so live chat remains available without letting explicit abuse through.
+     - Optional (`MODERATION_FAIL_MODE=fail_closed`): rejects unverified messages with `HTTP 503`.
+4. **Always-Live `demo` Simulator & Retention**:
+   - `demo` emits a ball every `2500ms` (< 3s requirement) and loops indefinitely across 2-innings cycles (`5` overs/innings) by advancing `matches.current_cycle` while `balls.seq` (`BIGINT`) remains strictly monotonic forever.
+   - To keep long-running managed Postgres storage bounded, balls older than the latest `2,000` deliveries are pruned periodically.
+5. **Admin Account Provisioning**:
+   - Seeded idempotently on server startup from `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME` environment variables. Signup always ignores client-supplied roles and assigns `fan`.
