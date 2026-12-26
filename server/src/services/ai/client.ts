@@ -25,7 +25,7 @@ async function callGemini(systemPrompt: string, userPrompt: string, timeoutMs: n
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: {
           temperature: 0.2,
-          maxOutputTokens: 200,
+          maxOutputTokens: 256,
         },
       }),
     });
@@ -63,7 +63,7 @@ async function callGroq(systemPrompt: string, userPrompt: string, timeoutMs: num
       body: JSON.stringify({
         model: env.groqModel,
         temperature: 0.2,
-        max_tokens: 200,
+        max_tokens: 512,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },

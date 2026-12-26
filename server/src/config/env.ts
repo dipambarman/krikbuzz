@@ -27,9 +27,9 @@ export const env = {
   demoRetentionBalls: Math.max(200, Number(process.env.DEMO_RETENTION_BALLS ?? 2000)),
   llmProvider: (process.env.LLM_PROVIDER ?? 'auto') as LlmProvider,
   geminiApiKey: process.env.GEMINI_API_KEY ?? '',
-  geminiModel: process.env.GEMINI_MODEL ?? 'gemini-2.0-flash',
+  geminiModel: process.env.GEMINI_MODEL ?? 'gemini-flash-lite-latest',
   groqApiKey: process.env.GROQ_API_KEY ?? '',
-  groqModel: process.env.GROQ_MODEL ?? 'llama-3.1-8b-instant',
+  groqModel: process.env.GROQ_MODEL ?? 'openai/gpt-oss-20b',
   llmTimeoutMs: Math.max(500, Number(process.env.LLM_TIMEOUT_MS ?? 2500)),
   moderationFailMode: (process.env.MODERATION_FAIL_MODE ?? 'strict_keyword') as ModerationFailMode,
 };
