@@ -1,7 +1,9 @@
 import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { scheduleBallCommentary } from './ai/commentary.js';
+import { generateAndBroadcastInningsSummary } from './ai/inningsSummary.js';
 import {
+  computeInningsSummary,
   getMatchSummary,
   isLegalDelivery,
   mapBallRow,
@@ -214,6 +216,20 @@ export async function emitNextBall(
     }
 
     if (inningsDone) {
+      const innBallsRes = await pool.query(
+        `SELECT * FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 ORDER BY seq ASC`,
+        [matchId, cycle, innings]
+      );
+      const battingTeam = innings === 1 ? match.team_a : match.team_b;
+      const bowlingTeam = innings === 1 ? match.team_b : match.team_a;
+      const finishedSummary = computeInningsSummary(
+        innings,
+        battingTeam,
+        bowlingTeam,
+        innBallsRes.rows.map((r) => mapBallRow(r))
+      );
+      void generateAndBroadcastInningsSummary(matchId, cycle, finishedSummary);
+
       if (innings === 1) {
         await pool.query('UPDATE matches SET current_innings = 2 WHERE id = $1', [matchId]);
       } else {

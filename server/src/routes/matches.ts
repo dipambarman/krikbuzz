@@ -3,6 +3,7 @@ import { pool } from '../db/pool.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { chatRateLimit } from '../middleware/rateLimit.js';
 import { askMatchQuestion } from '../services/ai/askMatch.js';
+import { getInningsSummaries } from '../services/ai/inningsSummary.js';
 import { moderateChatMessage } from '../services/ai/moderation.js';
 import {
   getMatchRow,
@@ -46,6 +47,22 @@ matchesRouter.get('/:id', async (req, res) => {
   } catch (err) {
     console.error('Get match error:', err);
     res.status(500).json({ error: 'Failed to load match' });
+  }
+});
+
+matchesRouter.get('/:id/summaries', async (req, res) => {
+  try {
+    const match = await getMatchRow(paramId(req));
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+
+    const summaries = await getInningsSummaries(match.id);
+    res.json({ summaries });
+  } catch (err) {
+    console.error('Get summaries error:', err);
+    res.status(500).json({ error: 'Failed to load innings summaries' });
   }
 });
 

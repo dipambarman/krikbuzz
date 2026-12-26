@@ -31,5 +31,6 @@ export const env = {
   groqApiKey: process.env.GROQ_API_KEY ?? '',
   groqModel: process.env.GROQ_MODEL ?? 'openai/gpt-oss-20b',
   llmTimeoutMs: Math.max(500, Number(process.env.LLM_TIMEOUT_MS ?? 2500)),
+  redisUrl: process.env.REDIS_URL ?? '',
   moderationFailMode: (process.env.MODERATION_FAIL_MODE ?? 'strict_keyword') as ModerationFailMode,
 };

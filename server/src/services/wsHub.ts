@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import { URL } from 'node:url';
+import { Redis } from 'ioredis';
 import { WebSocket, WebSocketServer } from 'ws';
+import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { mapBallRow, type BallRecord } from './cricket.js';
 
@@ -17,14 +20,84 @@ interface ClientEntry {
   isAlive: boolean;
 }
 
-class WsHub {
+export interface PubSubEnvelope {
+  origin: string;
+  matchId: string;
+  seq?: number;
+  payload: string;
+}
+
+export interface PubSubTransport {
+  publish: (channel: string, message: string) => Promise<unknown> | void;
+  close?: () => Promise<unknown> | void;
+}
+
+const CHANNEL_PREFIX = 'krikbuzz:ws:';
+
+export class WsHub {
+  private readonly instanceId = randomUUID();
   private wss: WebSocketServer | null = null;
   private rooms = new Map<string, Set<ClientEntry>>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private pubSub: PubSubTransport | null = null;
+  private redisPub: Redis | null = null;
+  private redisSub: Redis | null = null;
+
+  setPubSubTransport(transport: PubSubTransport | null): void {
+    this.pubSub = transport;
+  }
+
+  private setupRedis(): void {
+    if (!env.redisUrl || this.pubSub) return;
+
+    try {
+      this.redisPub = new Redis(env.redisUrl, { lazyConnect: true, maxRetriesPerRequest: 2 });
+      this.redisSub = new Redis(env.redisUrl, { lazyConnect: true, maxRetriesPerRequest: 2 });
+
+      this.redisPub.on('error', (err) => console.error('Redis pub error:', err.message));
+      this.redisSub.on('error', (err) => console.error('Redis sub error:', err.message));
+
+      void (async () => {
+        try {
+          await this.redisPub!.connect();
+          await this.redisSub!.connect();
+          await this.redisSub!.psubscribe(`${CHANNEL_PREFIX}*`);
+          this.redisSub!.on('pmessage', (_pattern, _channel, raw) => {
+            this.handlePubSubMessage(raw);
+          });
+          this.pubSub = {
+            publish: (channel, message) => this.redisPub!.publish(channel, message),
+            close: async () => {
+              await this.redisSub?.quit();
+              await this.redisPub?.quit();
+            },
+          };
+          console.log('Redis pub/sub attached to WebSocket hub');
+        } catch (err) {
+          console.warn('Redis pub/sub unavailable, continuing single-instance:', (err as Error).message);
+        }
+      })();
+    } catch (err) {
+      console.warn('Failed to initialize Redis pub/sub:', (err as Error).message);
+    }
+  }
+
+  handlePubSubMessage(raw: string): void {
+    try {
+      const envelope = JSON.parse(raw) as PubSubEnvelope;
+      if (!envelope || envelope.origin === this.instanceId) {
+        return;
+      }
+      this.deliverToLocalRoom(envelope.matchId, envelope.payload, envelope.seq);
+    } catch {
+      // Ignore malformed pub/sub message
+    }
+  }
 
   attach(server: HttpServer): void {
     if (this.wss) return;
 
+    this.setupRedis();
     this.wss = new WebSocketServer({ noServer: true });
 
     server.on('upgrade', (request, socket, head) => {
@@ -115,7 +188,6 @@ class WsHub {
     }
 
     try {
-      // Query missed balls while any concurrent live balls queue into entry.buffer
       const res = await pool.query(
         `SELECT * FROM balls
          WHERE match_id = $1 AND seq > $2
@@ -136,7 +208,6 @@ class WsHub {
         ws.send(JSON.stringify({ type: 'ball', ...ball }));
       }
 
-      // Synchronously drain buffered live events, de-duplicating balls by seq
       for (const item of entry.buffer) {
         if (ws.readyState !== WebSocket.OPEN) break;
         if (item.seq !== undefined && item.seq <= maxReplayedSeq) {
@@ -158,36 +229,48 @@ class WsHub {
     }
   }
 
-  broadcastBall(ball: BallRecord): void {
-    const room = this.rooms.get(ball.matchId);
+  private deliverToLocalRoom(matchId: string, payload: string, seq?: number): void {
+    const room = this.rooms.get(matchId);
     if (!room || room.size === 0) return;
-
-    // Serialize once for all connected clients (sub-millisecond fan-out for 50+ clients)
-    const payload = JSON.stringify({ type: 'ball', ...ball });
 
     for (const entry of room) {
       if (entry.ws.readyState !== WebSocket.OPEN) continue;
       if (entry.state === 'replaying') {
-        entry.buffer.push({ seq: ball.seq, payload });
+        entry.buffer.push({ seq, payload });
       } else {
         entry.ws.send(payload);
       }
     }
   }
 
-  broadcastEvent(matchId: string, event: Record<string, unknown>): void {
-    const room = this.rooms.get(matchId);
-    if (!room || room.size === 0) return;
+  private fanOut(matchId: string, payload: string, seq?: number): void {
+    // Deliver locally first for sub-millisecond single-instance latency
+    this.deliverToLocalRoom(matchId, payload, seq);
 
-    const payload = JSON.stringify(event);
-    for (const entry of room) {
-      if (entry.ws.readyState !== WebSocket.OPEN) continue;
-      if (entry.state === 'replaying') {
-        entry.buffer.push({ payload });
-      } else {
-        entry.ws.send(payload);
-      }
+    // Publish to peer instances when Redis / PubSub transport is configured
+    if (this.pubSub) {
+      const envelope: PubSubEnvelope = {
+        origin: this.instanceId,
+        matchId,
+        seq,
+        payload,
+      };
+      void Promise.resolve(
+        this.pubSub.publish(`${CHANNEL_PREFIX}${matchId}`, JSON.stringify(envelope))
+      ).catch((err) => {
+        console.error('PubSub publish error:', err);
+      });
     }
+  }
+
+  broadcastBall(ball: BallRecord): void {
+    const payload = JSON.stringify({ type: 'ball', ...ball });
+    this.fanOut(ball.matchId, payload, ball.seq);
+  }
+
+  broadcastEvent(matchId: string, event: Record<string, unknown>): void {
+    const payload = JSON.stringify(event);
+    this.fanOut(matchId, payload);
   }
 
   getClientCount(matchId?: string): number {
@@ -210,6 +293,10 @@ class WsHub {
       this.wss.close();
       this.wss = null;
     }
+    if (this.pubSub?.close) {
+      void this.pubSub.close();
+    }
+    this.pubSub = null;
     this.rooms.clear();
   }
 }

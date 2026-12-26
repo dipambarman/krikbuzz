@@ -76,3 +76,18 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_match_created
   ON chat_messages (match_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS innings_summaries (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  cycle INT NOT NULL,
+  innings INT NOT NULL,
+  batting_team TEXT NOT NULL,
+  runs INT NOT NULL,
+  wickets INT NOT NULL,
+  overs TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  highlights JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (match_id, cycle, innings)
+);
