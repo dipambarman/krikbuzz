@@ -2,21 +2,27 @@
 
 Real-time, mobile-first cricket match centre with sub-second WebSocket fan-out, gapless reconnect replay, AI commentary, over predictions with live leaderboard, moderated fan chat, and grounded match Q&A.
 
+- **Live App**: https://krikbuzz-6m6u.onrender.com
+- **API Health**: https://krikbuzz-6m6u.onrender.com/api/health
+- **Repository**: https://github.com/dipambarman/krikbuzz
+- **Architecture & Scaling**: [ARCHITECTURE.md](ARCHITECTURE.md)
+
 ---
 
 ## Tech Stack
 
-- **Frontend**: React 19, Vite, TypeScript (`client/`)
+- **Frontend**: React 19, Vite, TypeScript, PWA Service Worker (`client/`)
 - **Backend**: Node.js, Express, `ws` WebSocket hub, TypeScript (`server/`)
-- **Database**: PostgreSQL (`pg` pool; local Docker Compose or Neon / Supabase)
-- **AI Layer**: Dual-provider wrapper supporting **Gemini** and **Groq** with strict timeouts and deterministic fallbacks
+- **Database**: PostgreSQL (`pg` pool; Neon in production, Docker Compose for local dev)
+- **Caching & Scaling**: In-memory write-through `matchCache` (single instance, 500+ concurrent fans) + optional `ioredis` pub/sub (`REDIS_URL`) for multi-instance fan-out
+- **AI Layer**: Dual-provider wrapper (**Gemini** + **Groq**) with per-model cooldowns, strict timeouts, numeric hallucination guardrails, and deterministic fallbacks
 
 ---
 
 ## Quick Start (Local Development)
 
 ### 1. Environment Configuration
-Copy `.env.example` to `.env` and fill in your database and optional LLM credentials:
+Copy [`.env.example`](.env.example) to `.env` and fill in your database and optional LLM credentials:
 
 ```bash
 cp .env.example .env
@@ -67,8 +73,8 @@ Express serves both the API/WebSocket server and the compiled `client/dist` stat
 ```bash
 npm test
 ```
-This runs:
-- `server/tests/cricket.test.ts` — Unit tests for legal-ball math, extras, run rate, prediction scoring (`10 / 3 / 0`), keyword moderation, commentary fallback, and AI numeric hallucination guardrails.
+This runs (**9/9 passing** against Neon PostgreSQL):
+- `server/tests/cricket.test.ts` — 8 unit tests for legal-ball math, extras, run rate, prediction scoring (`10 / 3 / 0`), keyword moderation, commentary fallback, G1 pub/sub relay, G2 innings summary, and AI Ask-the-Match accuracy/guardrails.
 - `server/tests/contract.test.ts` — End-to-end HTTP + WebSocket contract suite (auth/roles, 500 concurrent WS clients `< 1s` fan-out + 150-request HTTP burst, reconnect replay deduplication, atomic prediction locking/scoring, chat 429/422, and grounded Q&A). *(Skips automatically if PostgreSQL is unreachable at `DATABASE_URL`.)*
 
 ---
@@ -163,5 +169,7 @@ This runs:
 
 ## Deployment (Render / Railway / Fly.io)
 
-- **Render**: Connect your GitHub repo using [render.yaml](render.yaml) and fill in `DATABASE_URL`, `ADMIN_PASSWORD`, and `GEMINI_API_KEY` / `GROQ_API_KEY`.
-- **Docker / Fly.io / Railway**: Build and run using the included [Dockerfile](Dockerfile) (`PORT=4000`, `npm run build` → `npm start`).
+- **Production Live Instance**: Deployed on Render (Docker runtime via [Dockerfile](Dockerfile)) at **https://krikbuzz-6m6u.onrender.com** connected to Neon PostgreSQL (`PG_SSL=true`).
+- **Render Blueprint**: Connect your GitHub repo using [render.yaml](render.yaml) and fill in `DATABASE_URL`, `ADMIN_PASSWORD`, and `GEMINI_API_KEY` / `GROQ_API_KEY`.
+- **Keep-Alive (Free Tier)**: Ping `https://krikbuzz-6m6u.onrender.com/api/health` every 10 minutes (e.g. via cron-job.org) to keep the always-live `demo` simulator warm without cold starts.
+- **Docker / Fly.io / Railway**: Build and run using the included [Dockerfile](Dockerfile) (`npm run build` → `npm start`).
