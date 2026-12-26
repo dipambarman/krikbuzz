@@ -50,7 +50,7 @@ At **100,000 concurrent fans** on a single Node.js instance, bottlenecks fail in
    - If a deploy or network blip drops 100,000 clients simultaneously, 100,000 concurrent `SELECT * FROM balls WHERE seq > $2` queries immediately saturate the `pg` pool (`max: 25`) and PostgreSQL CPU.
 
 ### Scaling Architecture Beyond Round 2
-- **Horizontal WS Fleet + Redis Pub/Sub (G1)**: Run `N` stateless WS gateway instances behind an L7 load balancer, each handling ~5k–10k sockets. Simulator/chat writes publish once to Redis Pub/Sub (`match:<id>`) and each gateway fans out to its local sockets.
+- **Horizontal WS Fleet + Redis Pub/Sub (G1 — Implemented in `server/src/services/wsHub.ts`)**: Run `N` stateless WS gateway instances behind an L7 load balancer with `REDIS_URL` set. Simulator/chat writes fan out locally and publish once to `krikbuzz:ws:<matchId>` so peer gateways fan out to their connected sockets while ignoring self-originated messages.
 - **In-Memory Ring Buffer for Reconnects**: Cache the last 200 balls per live match in Redis (or gateway RAM) so 99% of brief reconnects replay without touching PostgreSQL.
 - **Jittered Reconnect & Read Replicas**: Add randomized reconnect jitter on clients and route cold `GET /balls` / leaderboard reads to Postgres read replicas.
 - **Backpressure Protection**: Drop/close stalled sockets whose `ws.bufferedAmount` exceeds a safe threshold so slow consumers never OOM the gateway.

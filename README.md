@@ -108,3 +108,20 @@ This runs:
    - To keep long-running managed Postgres storage bounded, balls older than the latest `2,000` deliveries are pruned periodically.
 5. **Admin Account Provisioning**:
    - Seeded idempotently on server startup from `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_NAME` environment variables. Signup always ignores client-supplied roles and assigns `fan`.
+
+---
+
+## Good-to-Have & Bonus Features Implemented
+
+- **G1 — Multi-Instance WebSocket Scaling (Redis Pub/Sub)**: Set `REDIS_URL` to connect `WsHub` via `ioredis` pub/sub (`krikbuzz:ws:<matchId>`), relaying live balls, commentary, chat, and leaderboard updates across multiple server instances while ignoring self-originated messages.
+- **G2 — AI Innings Summary (3 Highlights)**: Automatically summarizes each completed innings with 3 fact-grounded highlights (with numeric guardrails + deterministic fallback), persisted in `innings_summaries` and served via `GET /api/matches/:id/summaries` + `type: "innings_summary"` WS events.
+- **Bonus — Offline PWA Scorecard**: Web app manifest + service worker (`sw.js`) caches the app shell, and `localStorage` retains the latest scorecard, deliveries, and summaries for offline viewing.
+- **Bonus — Wicket Push Notifications**: Opt-in browser/Service Worker notifications (`🔔 Wicket Alerts`) plus in-app alert banner whenever a live wicket falls.
+- **Bonus — Voice "Ask the Match"**: Microphone speech-to-text input (Web Speech API) and optional spoken replies (`speechSynthesis`) in the Ask the Match panel.
+
+---
+
+## Deployment (Render / Railway / Fly.io)
+
+- **Render**: Connect your GitHub repo using [render.yaml](render.yaml) and fill in `DATABASE_URL`, `ADMIN_PASSWORD`, and `GEMINI_API_KEY` / `GROQ_API_KEY`.
+- **Docker / Fly.io / Railway**: Build and run using the included [Dockerfile](Dockerfile) (`PORT=4000`, `npm run build` → `npm start`).

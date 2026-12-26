@@ -6,6 +6,8 @@ import {
 } from '../src/services/ai/askMatch.js';
 import { generateFallbackCommentary } from '../src/services/ai/commentary.js';
 import { checkKeywordModeration } from '../src/services/ai/moderation.js';
+import { buildDeterministicInningsSummary } from '../src/services/ai/inningsSummary.js';
+import { WsHub } from '../src/services/wsHub.js';
 import {
   buildMatchSummary,
   calculateRunRate,
@@ -127,4 +129,50 @@ test('keyword moderation blocks abuse and commentary fallback stays crisp', () =
     makeBall({ seq: 7, runsOffBat: 6, batter: 'S. Yadav', bowler: 'P. Cummins', over: 2, ballInOver: 1 })
   );
   assert.ok(line.includes('S. Yadav') && line.includes('P. Cummins') && line.includes('SIX'));
+});
+
+test('G2 AI innings summary fallback builds 3 grounded highlights', () => {
+  const balls: BallRecord[] = [
+    makeBall({ seq: 1, runsOffBat: 4, batter: 'V. Kohli', bowler: 'M. Starc', ballInOver: 1 }),
+    makeBall({ seq: 2, runsOffBat: 6, batter: 'V. Kohli', bowler: 'M. Starc', ballInOver: 2 }),
+    makeBall({
+      seq: 3,
+      runsOffBat: 0,
+      isWicket: true,
+      wicketType: 'bowled',
+      batter: 'V. Kohli',
+      bowler: 'M. Starc',
+      ballInOver: 3,
+    }),
+  ];
+  const inn = computeInningsSummary(1, 'India XI', 'Australia XI', balls);
+  const { summary, highlights } = buildDeterministicInningsSummary(inn);
+  assert.ok(summary.includes('10/1'));
+  assert.equal(highlights.length, 3);
+  assert.ok(highlights[1].includes('V. Kohli'));
+  assert.ok(highlights[2].includes('M. Starc'));
+});
+
+test('G1 WsHub pub/sub transport relays broadcasts across two hub instances without self-echo', () => {
+  const hubA = new WsHub();
+  const hubB = new WsHub();
+
+  const relayedToB: string[] = [];
+  hubA.setPubSubTransport({
+    publish: (_channel, raw) => {
+      // Simulate Redis delivering to both instances; hubA must ignore its own origin
+      hubA.handlePubSubMessage(raw);
+      hubB.handlePubSubMessage(raw);
+      relayedToB.push(raw);
+    },
+  });
+
+  const ball = makeBall({ seq: 42, runsOffBat: 4 });
+  hubA.broadcastBall(ball);
+  assert.equal(relayedToB.length, 1);
+  const parsed = JSON.parse(relayedToB[0]);
+  assert.equal(parsed.matchId, 'demo');
+  assert.equal(parsed.seq, 42);
+  hubA.close();
+  hubB.close();
 });
