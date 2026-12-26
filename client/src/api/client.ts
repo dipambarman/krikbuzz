@@ -132,12 +132,12 @@ export const api = {
     );
   },
 
-  simulateNextBall(matchId: string, token: string) {
-    return request<{ ball: BallRecord; match: MatchSummary }>(
+  simulateNextBall(matchId: string, token: string, count = 1) {
+    return request<{ ball: BallRecord; balls: BallRecord[]; match: MatchSummary }>(
       `/api/matches/${encodeURIComponent(matchId)}/simulate`,
       {
         method: 'POST',
-        body: JSON.stringify({ count: 1 }),
+        body: JSON.stringify({ count }),
       },
       token
     );

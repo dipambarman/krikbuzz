@@ -715,9 +715,77 @@ select {
   font-size: 0.9rem;
 }
 
+.score-top-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.innings-switch,
+.admin-sim-group {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.match-highlights-bar {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.highlight-pill {
+  font-size: 0.78rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.highlight-pill strong {
+  color: var(--text);
+}
+
+.lock-note {
+  margin: 0 0 0.6rem;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+
+.over-selector-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.over-select {
+  width: auto;
+  flex: 1;
+  min-width: 170px;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.mini-table-wrap {
+  overflow-x: auto;
+}
+
 .chat-form {
   display: flex;
   gap: 0.5rem;
+}
+
+.chat-form input {
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-form .btn {
+  flex-shrink: 0;
 }
 
 .sample-prompts {

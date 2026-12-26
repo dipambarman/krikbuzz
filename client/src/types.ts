@@ -61,6 +61,12 @@ export interface InningsSummary {
   fours: number;
   sixes: number;
   extrasTotal: number;
+  extrasBreakdown?: {
+    wide: number;
+    noball: number;
+    bye: number;
+    legbye: number;
+  };
   batters: BatterStats[];
   bowlers: BowlerStats[];
   lastWicket: { batter: string; wicketType: string | null; over: string } | null;

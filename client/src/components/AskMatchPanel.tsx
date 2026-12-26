@@ -41,6 +41,7 @@ const SAMPLE_QUESTIONS = [
   'What is the current run rate?',
   'Who took the most wickets?',
   'How many sixes and fours?',
+  'What is the weather?',
 ];
 
 export function AskMatchPanel({ matchId, user, token, onRequireAuth }: AskMatchPanelProps) {
@@ -208,7 +209,13 @@ export function AskMatchPanel({ matchId, user, token, onRequireAuth }: AskMatchP
         </p>
       )}
 
-      {history.length === 0 ? (
+      {loading && (
+        <div className="qa-card muted" role="status">
+          Checking stored match records…
+        </div>
+      )}
+
+      {history.length === 0 && !loading ? (
         <div className="state-box">
           <p>Ask a question, tap a prompt, or use the microphone to query live match data.</p>
         </div>

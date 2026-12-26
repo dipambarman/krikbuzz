@@ -48,26 +48,31 @@ export function BallFeed({ balls, summaries, loading, error, onRetry }: BallFeed
   }
 
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
-  const latestSummary = summaries[0] ?? null;
 
   return (
     <div className="panel-stack">
-      {latestSummary && (
-        <aside className="innings-summary-card" aria-label="AI innings summary">
+      {summaries.slice(0, 2).map((summaryItem) => (
+        <aside
+          key={`${summaryItem.cycle}-${summaryItem.innings}`}
+          className="innings-summary-card"
+          aria-label={`AI innings ${summaryItem.innings} summary`}
+        >
           <div className="summary-head">
-            <span className="pill">AI Innings {latestSummary.innings} Summary</span>
+            <span className="pill">
+              AI Innings {summaryItem.innings} Summary (Cycle {summaryItem.cycle})
+            </span>
             <span className="muted">
-              {latestSummary.battingTeam} {latestSummary.runs}/{latestSummary.wickets} ({latestSummary.overs} ov)
+              {summaryItem.battingTeam} {summaryItem.runs}/{summaryItem.wickets} ({summaryItem.overs} ov)
             </span>
           </div>
-          <p className="summary-lead">{latestSummary.summary}</p>
+          <p className="summary-lead">{summaryItem.summary}</p>
           <ul className="summary-highlights">
-            {latestSummary.highlights.map((item, idx) => (
+            {summaryItem.highlights.map((item, idx) => (
               <li key={idx}>{item}</li>
             ))}
           </ul>
         </aside>
-      )}
+      ))}
 
       <ul className="ball-feed-list" aria-label="Ball by ball commentary">
         {ordered.map((ball) => {
@@ -76,14 +81,15 @@ export function BallFeed({ balls, summaries, loading, error, onRetry }: BallFeed
           return (
             <li key={ball.seq} className="ball-item">
               <div className="ball-item-meta">
-                <span className="over-pill">{overLabel}</span>
+                <span className="over-pill">I{ball.innings} · {overLabel}</span>
                 <span className={`outcome-badge ${badge.className}`}>{badge.text}</span>
                 <span className="seq-pill">#{ball.seq}</span>
               </div>
               <div className="ball-item-content">
                 <div className="ball-actors">
                   <strong>{ball.bowler}</strong> to <strong>{ball.batter}</strong>
-                  {ball.extrasType ? ` (${ball.extrasType})` : ''}
+                  {ball.extrasType ? ` (${ball.extrasType})` : ''} ·{' '}
+                  <span className="muted">Over {ball.over}</span>
                 </div>
                 <p className="ball-commentary">
                   {ball.commentary ?? (

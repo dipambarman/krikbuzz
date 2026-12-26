@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type { ChatMessage, User } from '../types';
 
@@ -25,7 +25,14 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<{ status?: number; text: string } | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages.length]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -43,9 +50,12 @@ export function ChatPanel({
       setText('');
     } catch (err) {
       if (err instanceof ApiError) {
-        setSendError(err.reason ? `${err.message}: ${err.reason}` : err.message);
+        setSendError({
+          status: err.status,
+          text: err.reason ? `${err.message}: ${err.reason}` : err.message,
+        });
       } else {
-        setSendError('Failed to send message');
+        setSendError({ text: 'Failed to send message' });
       }
     } finally {
       setSending(false);
@@ -54,6 +64,11 @@ export function ChatPanel({
 
   return (
     <div className="chat-layout">
+      <div className="subpanel-header">
+        <span className="muted">Realtime match room · AI moderated</span>
+        <span className="pill">Limit: 5 msg / 10s</span>
+      </div>
+
       {loading ? (
         <div className="skeleton skeleton-row" />
       ) : error ? (
@@ -68,7 +83,7 @@ export function ChatPanel({
           <p>Fan chat is quiet so far. Say hello to fellow supporters!</p>
         </div>
       ) : (
-        <ul className="chat-list" aria-label="Live fan chat messages">
+        <ul ref={listRef} className="chat-list" aria-label="Live fan chat messages">
           {messages.map((m) => (
             <li key={m.id} className={`chat-msg ${m.userId === user?.id ? 'mine' : ''}`}>
               <div className="chat-msg-head">
@@ -105,8 +120,12 @@ export function ChatPanel({
       </form>
 
       {sendError && (
-        <p className="banner banner-error" role="alert">
-          {sendError}
+        <p
+          className={`banner ${sendError.status === 429 ? 'banner-warn' : 'banner-error'}`}
+          role="alert"
+        >
+          {sendError.status === 422 ? 'Blocked (422): ' : sendError.status === 429 ? 'Slow down (429): ' : ''}
+          {sendError.text}
         </p>
       )}
     </div>

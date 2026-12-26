@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import type {
   LeaderboardEntry,
@@ -39,13 +39,36 @@ export function PredictionsPanel({
   onPredictionCreated,
   onRequireAuth,
 }: PredictionsPanelProps) {
+  const defaultTarget = match?.openPredictionTarget ?? { innings: 1, over: 1 };
+  const [selectedOver, setSelectedOver] = useState<number>(defaultTarget.over);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'ok'; text: string } | null>(null);
 
-  const target = match?.openPredictionTarget ?? { innings: 1, over: 1 };
+  useEffect(() => {
+    setSelectedOver((prev) =>
+      prev < defaultTarget.over || prev > (match?.oversPerInnings ?? 50) ? defaultTarget.over : prev
+    );
+  }, [defaultTarget.innings, defaultTarget.over, match?.oversPerInnings]);
+
+  const target = {
+    innings: defaultTarget.innings,
+    over: selectedOver,
+  };
+
+  const maxOver = match?.oversPerInnings ?? 50;
+  const upcomingOvers = Array.from(
+    { length: Math.min(5, Math.max(1, maxOver - defaultTarget.over + 1)) },
+    (_, idx) => defaultTarget.over + idx
+  );
+
   const existingForTarget = myPredictions.find(
     (p) => p.innings === target.innings && p.over === target.over
   );
+
+  const isCurrentOverLocked =
+    match !== null &&
+    defaultTarget.innings === match.currentInnings &&
+    defaultTarget.over > match.currentOver;
 
   const handlePick = async (bucket: PredictionBucket) => {
     if (!token || !user) {
@@ -86,6 +109,35 @@ export function PredictionsPanel({
           </h3>
           <span className="pill">10 pts exact · 3 pts adjacent</span>
         </div>
+
+        {isCurrentOverLocked && (
+          <p className="lock-note">
+            Over {match?.currentOver} is in play (locked). Predictions close when the 1st ball of an over is bowled.
+          </p>
+        )}
+
+        {upcomingOvers.length > 1 && (
+          <div className="over-selector-row">
+            <label htmlFor="predict-over-select" className="muted">
+              Target over:
+            </label>
+            <select
+              id="predict-over-select"
+              value={target.over}
+              onChange={(e) => {
+                setSelectedOver(Number(e.target.value));
+                setFeedback(null);
+              }}
+              className="over-select"
+            >
+              {upcomingOvers.map((ov) => (
+                <option key={ov} value={ov}>
+                  Innings {target.innings} · Over {ov} {ov === defaultTarget.over ? '(Next Open)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {!user && (
           <p className="muted">
@@ -133,7 +185,15 @@ export function PredictionsPanel({
                     Inn {p.innings} · Over {p.over}: <strong>{p.bucket}</strong>
                   </span>
                   <span className="pred-status">
-                    {p.scored ? `+${p.points} pts` : p.locked ? 'Locked (in play)' : 'Open'}
+                    {p.scored
+                      ? p.points === 10
+                        ? '+10 pts (Exact)'
+                        : p.points === 3
+                          ? '+3 pts (Adjacent)'
+                          : '0 pts'
+                      : p.locked
+                        ? 'Locked (in play)'
+                        : 'Open'}
                   </span>
                 </li>
               ))}
@@ -162,28 +222,30 @@ export function PredictionsPanel({
             <p>No predictions scored or submitted yet. Be the first on the board!</p>
           </div>
         ) : (
-          <table className="stats-table">
-            <thead>
-              <tr>
-                <th scope="col">#</th>
-                <th scope="col">Fan</th>
-                <th scope="col">Exact</th>
-                <th scope="col">Pts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {leaderboard.map((entry) => (
-                <tr key={entry.userId} className={entry.userId === user?.id ? 'row-me' : ''}>
-                  <td>{entry.rank}</td>
-                  <td>{entry.name}</td>
-                  <td>{entry.exactHits}</td>
-                  <td>
-                    <strong>{entry.points}</strong>
-                  </td>
+          <div className="mini-table-wrap">
+            <table className="stats-table">
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Fan</th>
+                  <th scope="col">Exact</th>
+                  <th scope="col">Pts</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {leaderboard.map((entry) => (
+                  <tr key={entry.userId} className={entry.userId === user?.id ? 'row-me' : ''}>
+                    <td>{entry.rank}</td>
+                    <td>{entry.name}</td>
+                    <td>{entry.exactHits}</td>
+                    <td>
+                      <strong>{entry.points}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

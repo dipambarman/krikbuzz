@@ -370,16 +370,29 @@ export function App() {
     setMyPredictions([]);
   };
 
-  const handleSimulate = async () => {
+  const handleSimulate = async (count = 1) => {
     if (!token) return;
     setSimulating(true);
     try {
-      await api.simulateNextBall(matchId, token);
+      await api.simulateNextBall(matchId, token, count);
     } catch {
       // ignore; match state updates via WS
     } finally {
       setSimulating(false);
     }
+  };
+
+  const handleTabKeyDown = (
+    e: React.KeyboardEvent<HTMLElement>,
+    tabs: readonly MobileTab[],
+    current: MobileTab
+  ) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const idx = tabs.indexOf(current);
+    const nextIdx =
+      e.key === 'ArrowRight' ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length;
+    setActiveTab(tabs[nextIdx]);
   };
 
   const sideTab: SideTab = activeTab === 'feed' ? 'predict' : activeTab;
@@ -476,11 +489,16 @@ export function App() {
           error={matchError}
           onRetry={() => void loadMatches()}
           user={user}
-          onSimulate={() => void handleSimulate()}
+          onSimulate={(count) => void handleSimulate(count)}
           simulating={simulating}
         />
 
-        <nav className="mobile-tabs" role="tablist" aria-label="Match centre sections">
+        <nav
+          className="mobile-tabs"
+          role="tablist"
+          aria-label="Match centre sections"
+          onKeyDown={(e) => handleTabKeyDown(e, ['feed', 'predict', 'chat', 'ask'], activeTab)}
+        >
           {(
             [
               { id: 'feed', label: 'Ball Feed' },
@@ -524,7 +542,12 @@ export function App() {
             className={`card panel-card side-pane ${activeTab !== 'feed' ? 'mobile-active' : 'mobile-hidden'}`}
             aria-label="Interactive fan hub"
           >
-            <div className="desktop-side-tabs" role="tablist" aria-label="Fan engagement panels">
+            <div
+              className="desktop-side-tabs"
+              role="tablist"
+              aria-label="Fan engagement panels"
+              onKeyDown={(e) => handleTabKeyDown(e, ['predict', 'chat', 'ask'], sideTab)}
+            >
               {(
                 [
                   { id: 'predict', label: 'Predictions & Board' },

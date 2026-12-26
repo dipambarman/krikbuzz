@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { BallRecord, MatchSummary, User } from '../types';
 
 interface ScoreboardProps {
@@ -7,7 +8,7 @@ interface ScoreboardProps {
   error: string | null;
   onRetry: () => void;
   user: User | null;
-  onSimulate: () => void;
+  onSimulate: (count: number) => void;
   simulating: boolean;
 }
 
@@ -30,6 +31,14 @@ export function Scoreboard({
   onSimulate,
   simulating,
 }: ScoreboardProps) {
+  const [viewedInnings, setViewedInnings] = useState<number>(match?.currentInnings ?? 1);
+
+  useEffect(() => {
+    if (match) {
+      setViewedInnings(match.currentInnings);
+    }
+  }, [match?.id, match?.currentCycle, match?.currentInnings]);
+
   if (loading) {
     return (
       <section className="card scoreboard-card" aria-label="Live scoreboard">
@@ -65,10 +74,21 @@ export function Scoreboard({
 
   const activeInnings =
     match.innings.find((i) => i.innings === match.currentInnings) ?? match.innings[0];
+  const displayedInnings =
+    match.innings.find((i) => i.innings === viewedInnings) ?? activeInnings;
   const firstInnings = match.innings[0];
+
   const recentBalls = balls
-    .filter((b) => b.cycle === match.currentCycle && b.innings === match.currentInnings)
+    .filter((b) => b.cycle === match.currentCycle && b.innings === displayedInnings.innings)
     .slice(-10);
+
+  const totalBallsInInnings = match.oversPerInnings * 6;
+  const ballsRemaining = Math.max(0, totalBallsInInnings - activeInnings.legalBalls);
+  const runsNeeded = match.target !== null ? Math.max(0, match.target - activeInnings.runs) : null;
+  const requiredRunRate =
+    runsNeeded !== null && ballsRemaining > 0
+      ? Number((runsNeeded / (ballsRemaining / 6)).toFixed(2))
+      : null;
 
   const liveAnnouncement = `${activeInnings.battingTeam} ${activeInnings.runs} for ${activeInnings.wickets} in ${activeInnings.overs} overs, run rate ${activeInnings.runRate}`;
 
@@ -81,34 +101,67 @@ export function Scoreboard({
       <div className="score-top-row">
         <div>
           <span className="eyebrow">
-            Match #{match.id.toUpperCase()} · Cycle {match.currentCycle} · Innings {match.currentInnings}/{2}
+            Match #{match.id.toUpperCase()} · Cycle {match.currentCycle} · {match.oversPerInnings}-Over Format · Innings {match.currentInnings}/2
           </span>
           <h2 className="match-title">
             {match.teamA} <span className="vs">vs</span> {match.teamB}
           </h2>
         </div>
 
-        {user?.role === 'admin' && (
-          <button
-            type="button"
-            className="btn btn-accent"
-            onClick={onSimulate}
-            disabled={simulating}
-          >
-            {simulating ? 'Bowling…' : '+ Simulate Ball'}
-          </button>
-        )}
+        <div className="score-top-controls">
+          {match.innings.length > 1 && (
+            <div className="innings-switch" role="group" aria-label="Select innings scorecard">
+              {match.innings.map((inn) => (
+                <button
+                  key={inn.innings}
+                  type="button"
+                  className={`btn btn-sm ${
+                    displayedInnings.innings === inn.innings ? 'btn-primary' : 'btn-secondary'
+                  }`}
+                  onClick={() => setViewedInnings(inn.innings)}
+                >
+                  Inn {inn.innings}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {user?.role === 'admin' && (
+            <div className="admin-sim-group">
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                onClick={() => onSimulate(1)}
+                disabled={simulating}
+              >
+                {simulating ? 'Bowling…' : '+1 Ball'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onSimulate(6)}
+                disabled={simulating}
+                title="Admin: simulate 6 deliveries (1 over)"
+              >
+                +6 Balls
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="score-hero">
         <div className="score-main">
-          <span className="batting-team">{activeInnings.battingTeam}</span>
+          <span className="batting-team">
+            {displayedInnings.battingTeam}
+            {displayedInnings.innings === match.currentInnings ? ' · Batting' : ' · Completed'}
+          </span>
           <div className="score-digits">
             <span className="runs-wickets">
-              {activeInnings.runs}/{activeInnings.wickets}
+              {displayedInnings.runs}/{displayedInnings.wickets}
             </span>
             <span className="overs-tag">
-              ({activeInnings.overs} / {match.oversPerInnings} ov)
+              ({displayedInnings.overs} / {match.oversPerInnings} ov)
             </span>
           </div>
         </div>
@@ -116,7 +169,7 @@ export function Scoreboard({
         <div className="score-metrics">
           <div className="metric">
             <span className="metric-label">CRR</span>
-            <span className="metric-value">{activeInnings.runRate.toFixed(2)}</span>
+            <span className="metric-value">{displayedInnings.runRate.toFixed(2)}</span>
           </div>
           {match.target !== null && (
             <div className="metric">
@@ -124,24 +177,56 @@ export function Scoreboard({
               <span className="metric-value">{match.target}</span>
             </div>
           )}
+          {requiredRunRate !== null && match.currentInnings === 2 && (
+            <div className="metric">
+              <span className="metric-label">RRR</span>
+              <span className="metric-value">{requiredRunRate.toFixed(2)}</span>
+            </div>
+          )}
           <div className="metric">
             <span className="metric-label">4s / 6s</span>
             <span className="metric-value">
-              {activeInnings.fours} / {activeInnings.sixes}
+              {displayedInnings.fours} / {displayedInnings.sixes}
             </span>
           </div>
         </div>
       </div>
 
-      {match.currentInnings === 2 && firstInnings && (
+      {match.currentInnings === 2 && firstInnings && runsNeeded !== null && (
         <p className="chase-note">
-          {firstInnings.battingTeam} posted {firstInnings.runs}/{firstInnings.wickets} ({firstInnings.overs} ov) · Need{' '}
-          {Math.max(0, (match.target ?? 0) - activeInnings.runs)} more runs
+          {firstInnings.battingTeam} posted {firstInnings.runs}/{firstInnings.wickets} ({firstInnings.overs} ov) ·{' '}
+          {activeInnings.battingTeam} need {runsNeeded} more run{runsNeeded === 1 ? '' : 's'} off {ballsRemaining} ball{ballsRemaining === 1 ? '' : 's'}
         </p>
       )}
 
+      {(match.topScorer || match.topBowler || displayedInnings.lastWicket || displayedInnings.extrasTotal > 0) && (
+        <div className="match-highlights-bar">
+          {match.topScorer && (
+            <span className="highlight-pill">
+              Top Batter: <strong>{match.topScorer.name}</strong> {match.topScorer.runs}({match.topScorer.balls})
+            </span>
+          )}
+          {match.topBowler && match.topBowler.wickets > 0 && (
+            <span className="highlight-pill">
+              Top Bowler: <strong>{match.topBowler.name}</strong> {match.topBowler.wickets}/{match.topBowler.runsConceded} ({match.topBowler.overs})
+            </span>
+          )}
+          <span className="highlight-pill">
+            Extras: <strong>{displayedInnings.extrasTotal}</strong>
+            {displayedInnings.extrasBreakdown
+              ? ` (wd ${displayedInnings.extrasBreakdown.wide}, nb ${displayedInnings.extrasBreakdown.noball}, b ${displayedInnings.extrasBreakdown.bye}, lb ${displayedInnings.extrasBreakdown.legbye})`
+              : ''}
+          </span>
+          {displayedInnings.lastWicket && (
+            <span className="highlight-pill">
+              Last Wkt: <strong>{displayedInnings.lastWicket.batter}</strong> ({displayedInnings.lastWicket.wicketType ?? 'out'}, {displayedInnings.lastWicket.over} ov)
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="recent-ribbon" aria-label="Recent deliveries">
-        <span className="ribbon-label">This spell:</span>
+        <span className="ribbon-label">Recent:</span>
         {recentBalls.length === 0 ? (
           <span className="muted">Waiting for first ball…</span>
         ) : (
@@ -158,10 +243,10 @@ export function Scoreboard({
         )}
       </div>
 
-      {activeInnings.batters.length > 0 && (
+      {displayedInnings.batters.length > 0 && (
         <div className="mini-tables">
           <div className="mini-table-wrap">
-            <h3>Batters</h3>
+            <h3>Batters (Inn {displayedInnings.innings})</h3>
             <table className="stats-table">
               <thead>
                 <tr>
@@ -173,7 +258,7 @@ export function Scoreboard({
                 </tr>
               </thead>
               <tbody>
-                {activeInnings.batters.slice(-4).map((b) => (
+                {displayedInnings.batters.slice(-6).map((b) => (
                   <tr key={b.name}>
                     <td>
                       {b.name} {b.out ? <span className="out-tag">({b.dismissal})</span> : '*'}
@@ -191,7 +276,7 @@ export function Scoreboard({
           </div>
 
           <div className="mini-table-wrap">
-            <h3>Bowlers</h3>
+            <h3>Bowlers (Inn {displayedInnings.innings})</h3>
             <table className="stats-table">
               <thead>
                 <tr>
@@ -203,7 +288,7 @@ export function Scoreboard({
                 </tr>
               </thead>
               <tbody>
-                {activeInnings.bowlers.slice(-3).map((bw) => (
+                {displayedInnings.bowlers.slice(-5).map((bw) => (
                   <tr key={bw.name}>
                     <td>{bw.name}</td>
                     <td>{bw.overs}</td>
