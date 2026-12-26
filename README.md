@@ -69,7 +69,47 @@ npm test
 ```
 This runs:
 - `server/tests/cricket.test.ts` — Unit tests for legal-ball math, extras, run rate, prediction scoring (`10 / 3 / 0`), keyword moderation, commentary fallback, and AI numeric hallucination guardrails.
-- `server/tests/contract.test.ts` — End-to-end HTTP + WebSocket contract suite (auth/roles, 50 concurrent WS clients `< 1s` fan-out, reconnect replay deduplication, prediction locking/scoring, chat 429/422, and grounded Q&A). *(Skips automatically if PostgreSQL is unreachable at `DATABASE_URL`.)*
+- `server/tests/contract.test.ts` — End-to-end HTTP + WebSocket contract suite (auth/roles, 500 concurrent WS clients `< 1s` fan-out + 150-request HTTP burst, reconnect replay deduplication, atomic prediction locking/scoring, chat 429/422, and grounded Q&A). *(Skips automatically if PostgreSQL is unreachable at `DATABASE_URL`.)*
+
+---
+
+## Test Logins
+
+| Role | Email | Password | Capabilities |
+| :--- | :--- | :--- | :--- |
+| **Admin** | `admin@krikbuzz.live` | `AdminPass123!` | Fan features + `POST /api/matches/:id/simulate` (`+1 Ball` / `+6 Balls`) |
+| **Fan (Seeded)** | `aarav.fan@krikbuzz.live` | `FanPass123!` | Watch live match, predict overs, chat, Ask the Match |
+| **Fan (Signup)** | Any valid email | Min 6 chars | Self-register via UI or `POST /api/auth/signup` (always assigned `fan`) |
+
+> Note: Admin credentials are idempotently synced on startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` environment variables.
+
+---
+
+## Feature Status
+
+| Requirement | Status | Implementation |
+| :--- | :---: | :--- |
+| **M1** Auth & Roles (`fan` / `admin`) | Complete | `bcryptjs` hashing, `HS256` Bearer JWT, DB-backed `requireAdmin` (`403` for fans) |
+| **M2** Live Feed & Cricket Math | Complete | Monotonic `balls_seq`, legal-ball overs/run rate, `GET /api/matches` & `/balls?since=` |
+| **M3** Realtime Fan-Out & Replay | Complete | `/ws?matchId&since`, buffer-before-replay deduplication, 500-client `< 1s` fan-out |
+| **M4** Predictions & Leaderboard | Complete | `0-5` / `6-10` / `11+`, atomic DB over-lock, `10/3/0` scoring, live leaderboard |
+| **M5** Moderated Fan Chat | Complete | Realtime WS broadcast, `5 msg / 10s` sliding-window (`429`), keyword + LLM moderation (`422`) |
+| **M6** AI Commentary & Grounded Q&A | Complete | Async non-blocking commentary + fallback; fact-grounded Q&A with refusal & number guard |
+| **M7** Product Quality & Accessibility | Complete | Mobile-first responsive UI, loading/empty/error states, keyboard nav, `aria-live` |
+| **G1** Multi-Instance WS (Redis Pub/Sub) | Complete | `ioredis` adapter (`krikbuzz:ws:<matchId>`) enabled via `REDIS_URL` |
+| **G2** AI Innings Summary (3 Highlights) | Complete | Persisted in `innings_summaries`, served via `/summaries` + WS `innings_summary` |
+| **Bonus** PWA, Wicket Alerts & Voice Q&A | Complete | Offline scorecard (`sw.js` + `localStorage`), wicket push alerts, Web Speech voice Q&A |
+
+---
+
+## AI Usage Log
+
+| Feature | Providers & Fallback | Safeguards & Logging Notes |
+| :--- | :--- | :--- |
+| **Ball Commentary** (`commentary.ts`) | Gemini (`gemini-flash-lite-latest` → `gemini-3-flash-preview`) → Groq (`openai/gpt-oss-20b` → `openai/gpt-oss-120b` → `qwen/qwen3.8-27b`) | Runs asynchronously after WS broadcast; `2500ms` timeout; throttled to key events (wickets/4s/6s) or `>= 12s` intervals; single-ball JSON only; template fallback on timeout/429 |
+| **Chat Moderation** (`moderation.ts`) | Deterministic keyword regex → Gemini/Groq (`2000ms` timeout) | Blocks explicit abuse immediately (`422`); LLM classifies subtle abuse; `MODERATION_FAIL_MODE=strict_keyword` fallback filter if LLM is down |
+| **Ask the Match** (`askMatch.ts`) | Gemini/Groq (`3500ms` timeout) + deterministic stats engine | Out-of-scope pre-gate refuses weather/salary/career questions; backend computes `MATCH_FACTS` JSON; `hasUnverifiedNumbers()` rejects hallucinated stats |
+| **Innings Summary** (`inningsSummary.ts`) | Gemini/Groq (`3500ms` timeout) + deterministic 3-highlight fallback | Triggered at innings end; validated against `INNINGS_FACTS` numbers before persisting/broadcasting |
 
 ---
 

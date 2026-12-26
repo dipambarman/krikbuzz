@@ -1,6 +1,30 @@
 # Krikbuzz Live — Architecture & Engineering Decisions
 
-## 1. System Overview
+## 1. System Architecture & Diagram
+
+```mermaid
+flowchart LR
+    Client["React Mobile-First PWA (Vite)"]
+    API["Express REST API"]
+    Cache["matchCache (RAM Ring Buffer)"]
+    WSHub["WebSocket Hub (/ws)"]
+    Sim["Demo Simulator (2.5s tick)"]
+    DB[("PostgreSQL (Neon / Docker)")]
+    AI["LLM Wrapper (Gemini / Groq + Fallbacks)"]
+    Redis[("Optional Redis Pub/Sub (G1)")]
+
+    Client -->|"HTTP + Bearer JWT"| API
+    Client <-->|"WS ?matchId&since"| WSHub
+    API --> Cache
+    API --> DB
+    Sim -->|"1. Persist ball (monotonic seq)"| DB
+    Sim -->|"2. Update RAM + broadcast <1s"| Cache
+    Sim --> WSHub
+    Sim -->|"3. Async commentary & summary"| AI
+    AI -->|"4. Update DB & emit event"| WSHub
+    API -->|"Moderation & Grounded Q&A"| AI
+    WSHub <-->|"Cross-instance fan-out"| Redis
+```
 
 Krikbuzz Live runs as a single long-lived Node.js process (`Express` + `ws`) backed by PostgreSQL:
 - **Source of truth**: PostgreSQL stores users, matches, sequenced deliveries (`balls`), predictions, and chat messages.
@@ -11,7 +35,35 @@ Krikbuzz Live runs as a single long-lived Node.js process (`Express` + `ws`) bac
 
 ---
 
-## 2. How a Reconnecting Fan Gets Missed Balls (Without Gaps or Duplicates)
+## 2. Data Model
+
+PostgreSQL schema (`server/src/db/schema.sql`) with global `BIGINT` sequence `balls_seq`:
+
+- **`users`**: `id` (UUID PK), `email` (UNIQUE), `password_hash` (`bcryptjs`), `name`, `role` (`'fan' | 'admin'`), `created_at`.
+- **`matches`**: `id` (TEXT PK, `'demo'`), `team_a`, `team_b`, `status`, `current_innings`, `current_cycle` (increments on loop restart), `overs_per_innings` (`50`), `created_at`.
+- **`balls`**: `seq` (`BIGINT PK DEFAULT nextval('balls_seq')`, strictly monotonic across cycles/innings), `match_id` (FK), `cycle`, `innings`, `over_num`, `ball_in_over`, `batter`, `bowler`, `runs_off_bat`, `extras_type`, `extras_runs`, `is_wicket`, `wicket_type`, `is_legal`, `commentary`, `created_at`. Indexed on `(match_id, seq)` and `(match_id, cycle, innings, over_num)`.
+- **`predictions`**: `id` (UUID PK), `user_id` (FK), `match_id` (FK), `cycle`, `innings`, `over_num`, `bucket` (`'0-5' | '6-10' | '11+'`), `points`, `locked`, `scored`, `created_at`. Unique constraint `(user_id, match_id, cycle, innings, over_num)`.
+- **`chat_messages`**: `id` (UUID PK), `match_id` (FK), `user_id` (FK), `user_name`, `text`, `created_at`. Indexed on `(match_id, created_at DESC)`.
+- **`innings_summaries`**: `id` (UUID PK), `match_id` (FK), `cycle`, `innings`, `batting_team`, `runs`, `wickets`, `overs`, `summary`, `highlights` (JSONB), `created_at`. Unique constraint `(match_id, cycle, innings)`.
+
+---
+
+## 3. How a Reconnecting Fan Gets Missed Balls (Without Gaps or Duplicates)
+
+```mermaid
+sequenceDiagram
+    participant C as Reconnecting Fan
+    participant WS as WSHub
+    participant Cache as matchCache / Postgres
+
+    C->>WS: Connect /ws?matchId=demo&since=100
+    Note over WS: Register in room (state = replaying, buffer = [])
+    WS->>Cache: Read balls WHERE seq > 100
+    Note over WS: Live ball seq=103 arrives -> queued in buffer
+    Cache-->>WS: Returns balls [101, 102, 103]
+    WS->>C: Replay seq 101, 102, 103 (maxReplayedSeq = 103)
+    Note over WS: Drain buffer synchronously: drop seq <= 103, switch to live
+```
 
 A naive reconnect implementation ("query DB for `seq > since`, send rows, then subscribe to live broadcasts") has a classic race condition: any live ball created *during* the async DB query is either missed or delivered before the replay finishes.
 
@@ -25,7 +77,7 @@ A naive reconnect implementation ("query DB for `seq > since`, send rows, then s
 
 ---
 
-## 3. How We Stop the AI From Inventing Stats
+## 4. How We Stop the AI From Inventing Stats
 
 ### Ball-by-Ball Commentary
 - **Non-blocking**: Commentary never sits on the critical path of `broadcastBall()`. It runs asynchronously via `scheduleBallCommentary(ball)`, persists to `balls.commentary`, and emits `{ type: "commentary", seq, commentary }` afterwards.
@@ -40,7 +92,7 @@ Implemented in `server/src/services/ai/askMatch.ts` with three defense layers:
 
 ---
 
-## 4. What Breaks First at 100,000 Concurrent Fans (and Scaling Path)
+## 5. What Breaks First at 100,000 Concurrent Fans (and Scaling Path)
 
 At **100,000 concurrent fans** on a single Node.js instance, bottlenecks fail in this order:
 
@@ -55,4 +107,16 @@ At **100,000 concurrent fans** on a single Node.js instance, bottlenecks fail in
 - **Horizontal WS Fleet + Redis Pub/Sub (G1 — Implemented in `server/src/services/wsHub.ts`)**: Run `N` stateless WS gateway instances behind an L7 load balancer with `REDIS_URL` set. Simulator/chat writes fan out locally and publish once to `krikbuzz:ws:<matchId>` so peer gateways fan out to their connected sockets while ignoring self-originated messages.
 - **In-Memory Ring Buffer for Reconnects**: Cache the last 200 balls per live match in Redis (or gateway RAM) so 99% of brief reconnects replay without touching PostgreSQL.
 - **Jittered Reconnect & Read Replicas**: Add randomized reconnect jitter on clients and route cold `GET /balls` / leaderboard reads to Postgres read replicas.
-- **Backpressure Protection**: Drop/close stalled sockets whose `ws.bufferedAmount` exceeds a safe threshold so slow consumers never OOM the gateway.
+- **Backpressure Protection**: Drop/close stalled sockets whose `ws.bufferedAmount` exceeds a safe threshold (`512 KB`) so slow consumers never OOM the gateway.
+
+---
+
+## 6. Key Engineering Trade-Offs
+
+| Decision | Trade-Off & Rationale |
+| :--- | :--- |
+| **In-memory `matchCache` (bypassed when `REDIS_URL` is set)** | Eliminates PostgreSQL read saturation for 500+ concurrent users on a single instance (`< 1ms` reads/replays); automatically falls back to DB reads when horizontal Redis scaling is enabled so instances never serve stale state. |
+| **`matches.current_cycle` + monotonic `balls_seq`** | Allows the `demo` match to loop indefinitely (50 overs × 2 innings) with clean per-cycle scoreboards and over-prediction uniqueness while guaranteeing `balls.seq` strictly increases forever. |
+| **Retention pruning (`DEMO_RETENTION_BALLS=2000`)** | Keeps managed Postgres storage bounded and replay queries fast over multi-week uptime (until 31 Jan) while retaining ~80 minutes of continuous ball-by-ball history. |
+| **Moderation `strict_keyword` fail-safe (default)** | If Gemini/Groq moderation times out or hits free-tier rate limits, an extended deterministic profanity/spam-link filter runs rather than blocking all legitimate fan chat (`fail_closed` is available via env config). |
+| **Commentary LLM throttling (key events or `>= 12s`)** | Preserves free-tier Gemini/Groq quota for user-initiated Ask the Match & chat moderation while keeping crisp template commentary on routine balls and LLM flair on wickets/boundaries. |
