@@ -1,5 +1,6 @@
 import { pool } from '../../db/pool.js';
 import type { BallRecord } from '../cricket.js';
+import { matchCache } from '../matchCache.js';
 import { wsHub } from '../wsHub.js';
 import { generateLlmText } from './client.js';
 
@@ -87,6 +88,7 @@ export function scheduleBallCommentary(ball: BallRecord): void {
 
     try {
       await pool.query('UPDATE balls SET commentary = $1 WHERE seq = $2', [commentary, ball.seq]);
+      matchCache.updateBallCommentary(ball.matchId, ball.seq, commentary);
     } catch (err) {
       console.error('Failed to persist commentary for seq', ball.seq, err);
     }

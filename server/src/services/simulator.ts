@@ -13,6 +13,7 @@ import {
   type MatchSummary,
 } from './cricket.js';
 import { lockPredictionsForOver, scoreOverPredictions } from './predictions.js';
+import { matchCache } from './matchCache.js';
 import { wsHub } from './wsHub.js';
 
 const TEAM_A_BATTERS = [
@@ -189,7 +190,8 @@ export async function emitNextBall(
 
     const ball = mapBallRow(insertRes.rows[0]);
 
-    // Deliver immediately to all connected WebSocket clients (< 1s)
+    // Update cache and deliver immediately to all connected WebSocket clients (< 1s)
+    matchCache.recordBall(matchId, ball);
     wsHub.broadcastBall(ball);
 
     // Generate commentary asynchronously so it never blocks the live feed
@@ -246,6 +248,7 @@ export async function emitNextBall(
     }
 
     const summary = (await getMatchSummary(matchId))!;
+    matchCache.setMatchSummary(matchId, summary);
     wsHub.broadcastEvent(matchId, { type: 'match_update', match: summary });
 
     return { ball, summary };

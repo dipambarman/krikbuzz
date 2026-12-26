@@ -1,4 +1,5 @@
 import { pool } from '../db/pool.js';
+import { matchCache } from './matchCache.js';
 import { wsHub } from './wsHub.js';
 
 export type PredictionBucket = '0-5' | '6-10' | '11+';
@@ -114,6 +115,7 @@ export async function scoreOverPredictions(
   }
 
   const leaderboard = await getLeaderboard(matchId);
+  matchCache.setLeaderboard(matchId, leaderboard);
   wsHub.broadcastEvent(matchId, {
     type: 'leaderboard',
     matchId,

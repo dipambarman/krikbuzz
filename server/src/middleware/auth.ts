@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
+import { pool } from '../db/pool.js';
 
 export type UserRole = 'fan' | 'admin';
 
@@ -28,7 +29,7 @@ export function signToken(user: AuthUser): string {
       role: user.role,
     },
     env.jwtSecret,
-    { expiresIn: '7d' }
+    { algorithm: 'HS256', expiresIn: '7d' }
   );
 }
 
@@ -46,7 +47,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 
   try {
-    const payload = jwt.verify(token, env.jwtSecret) as jwt.JwtPayload;
+    const payload = jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
     if (!payload.sub || !payload.email || !payload.role) {
       res.status(401).json({ error: 'Invalid token payload' });
       return;
@@ -64,7 +65,15 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 }
 
-export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+/**
+ * Enforces admin role on the server by verifying both the signed JWT claim
+ * and the current user record in PostgreSQL so demoted/deleted admins are blocked immediately.
+ */
+export async function requireAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required' });
     return;
@@ -73,5 +82,20 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
     res.status(403).json({ error: 'Forbidden: admin role required' });
     return;
   }
-  next();
+
+  try {
+    const result = await pool.query('SELECT role FROM users WHERE id = $1', [req.user.id]);
+    if (result.rows.length === 0) {
+      res.status(401).json({ error: 'User account no longer exists' });
+      return;
+    }
+    if (result.rows[0].role !== 'admin') {
+      res.status(403).json({ error: 'Forbidden: admin role required' });
+      return;
+    }
+    next();
+  } catch (err) {
+    console.error('Admin verification error:', err);
+    res.status(500).json({ error: 'Failed to verify admin privileges' });
+  }
 }

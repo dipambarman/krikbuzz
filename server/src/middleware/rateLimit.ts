@@ -5,6 +5,19 @@ const MAX_MESSAGES = 5;
 
 const userTimestamps = new Map<string, number[]>();
 
+// Periodically prune expired rate-limit entries so long-running deployments stay bounded
+setInterval(() => {
+  const cutoff = Date.now() - WINDOW_MS;
+  for (const [userId, stamps] of userTimestamps.entries()) {
+    const active = stamps.filter((ts) => ts > cutoff);
+    if (active.length === 0) {
+      userTimestamps.delete(userId);
+    } else {
+      userTimestamps.set(userId, active);
+    }
+  }
+}, 60_000).unref();
+
 export function chatRateLimit(req: Request, res: Response, next: NextFunction): void {
   const userId = req.user?.id;
   if (!userId) {

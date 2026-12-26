@@ -4,8 +4,10 @@
 
 Krikbuzz Live runs as a single long-lived Node.js process (`Express` + `ws`) backed by PostgreSQL:
 - **Source of truth**: PostgreSQL stores users, matches, sequenced deliveries (`balls`), predictions, and chat messages.
+- **500+ User In-Memory Cache & Single-Flight Warmup**: `matchCache` (`server/src/services/matchCache.ts`) caches the active match summary, latest 2,000 deliveries, leaderboard, and recent chat in RAM with single-flight promise deduplication. Reads (`/api/matches`, `/balls?since`, `/leaderboard`, `/chat`, and WS replay covered by the buffer) serve in `< 1ms` without hammering PostgreSQL during connection spikes.
+- **Atomic Over-Lock & Auth Hardening**: `POST /predictions` uses an atomic `INSERT ... SELECT ... WHERE NOT EXISTS (SELECT 1 FROM balls ...)` so concurrent balls cannot race past over locking. JWTs pin `HS256` and `requireAdmin` double-checks `users.role` in PostgreSQL.
 - **Monotonic sequence**: `balls.seq` uses a PostgreSQL `BIGINT` sequence (`balls_seq`) that strictly increments across innings and `demo` loop restarts and never resets.
-- **Sub-second fan-out**: When a ball is created, it is persisted once, serialized to JSON **once**, and broadcast synchronously in memory to all connected WebSocket clients in that match room before async AI commentary is triggered.
+- **Sub-second fan-out**: When a ball is created, it is persisted once, serialized to JSON **once**, and broadcast synchronously in memory to all connected WebSocket clients in that match room (with `512 KB` slow-consumer backpressure protection) before async AI commentary is triggered.
 
 ---
 

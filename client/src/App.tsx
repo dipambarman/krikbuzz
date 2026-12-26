@@ -266,8 +266,14 @@ export function App() {
     try {
       const res = await api.getMyPredictions(matchId, token);
       setMyPredictions(res.predictions);
-    } catch {
-      // ignore if token expired
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        localStorage.removeItem(STORAGE_TOKEN);
+        localStorage.removeItem(STORAGE_USER);
+        setToken(null);
+        setUser(null);
+        setMyPredictions([]);
+      }
     }
   }, [matchId, token]);
 

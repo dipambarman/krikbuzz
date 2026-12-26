@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { mapBallRow, type BallRecord } from './cricket.js';
+import { matchCache } from './matchCache.js';
 
 interface BufferedEvent {
   seq?: number;
@@ -33,6 +34,7 @@ export interface PubSubTransport {
 }
 
 const CHANNEL_PREFIX = 'krikbuzz:ws:';
+const MAX_WS_BUFFERED_BYTES = 512 * 1024;
 
 export class WsHub {
   private readonly instanceId = randomUUID();
@@ -188,20 +190,26 @@ export class WsHub {
     }
 
     try {
-      const res = await pool.query(
-        `SELECT * FROM balls
-         WHERE match_id = $1 AND seq > $2
-         ORDER BY seq ASC`,
-        [matchId, sinceSeq]
-      );
+      // Fast path: serve directly from in-memory ring buffer if warm & covered (0 DB roundtrips for 500+ concurrent clients)
+      const ramBalls = matchCache.tryGetBallsSinceFromRam(matchId, sinceSeq);
+      const balls =
+        ramBalls !== null
+          ? ramBalls
+          : (
+              await pool.query(
+                `SELECT * FROM balls
+                 WHERE match_id = $1 AND seq > $2
+                 ORDER BY seq ASC`,
+                [matchId, sinceSeq]
+              )
+            ).rows.map((row) => mapBallRow(row));
 
       if (ws.readyState !== WebSocket.OPEN) {
         return;
       }
 
       let maxReplayedSeq = sinceSeq;
-      for (const row of res.rows) {
-        const ball = mapBallRow(row);
+      for (const ball of balls) {
         if (ball.seq > maxReplayedSeq) {
           maxReplayedSeq = ball.seq;
         }
@@ -235,6 +243,12 @@ export class WsHub {
 
     for (const entry of room) {
       if (entry.ws.readyState !== WebSocket.OPEN) continue;
+      if (entry.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        // Protect healthy clients from slow consumers; client reconnects seamlessly with since=lastSeenSeq
+        entry.ws.terminate();
+        room.delete(entry);
+        continue;
+      }
       if (entry.state === 'replaying') {
         entry.buffer.push({ seq, payload });
       } else {

@@ -16,6 +16,7 @@ import {
   VALID_BUCKETS,
   type PredictionBucket,
 } from '../services/predictions.js';
+import { matchCache, type CachedChatMessage } from '../services/matchCache.js';
 import { emitNextBall } from '../services/simulator.js';
 import { wsHub } from '../services/wsHub.js';
 
@@ -28,7 +29,7 @@ function paramId(req: { params: Record<string, string | string[]> }): string {
 
 matchesRouter.get('/', async (_req, res) => {
   try {
-    const matches = await listMatchesWithSummaries();
+    const matches = await matchCache.warmAllMatches();
     res.json({ matches });
   } catch (err) {
     console.error('List matches error:', err);
@@ -37,8 +38,10 @@ matchesRouter.get('/', async (_req, res) => {
 });
 
 matchesRouter.get('/:id', async (req, res) => {
+  const matchId = paramId(req);
   try {
-    const summary = await getMatchSummary(paramId(req));
+    const cached = await matchCache.getMatchSummaryCached(matchId);
+    const summary = cached ?? (await getMatchSummary(matchId));
     if (!summary) {
       res.status(404).json({ error: 'Match not found' });
       return;
@@ -80,20 +83,15 @@ matchesRouter.get('/:id/balls', async (req, res) => {
   }
 
   try {
-    const match = await getMatchRow(matchId);
-    if (!match) {
+    const matchExists =
+      (await matchCache.getMatchSummaryCached(matchId)) ?? (await getMatchRow(matchId));
+    if (!matchExists) {
       res.status(404).json({ error: 'Match not found' });
       return;
     }
 
-    const result = await pool.query(
-      `SELECT * FROM balls
-       WHERE match_id = $1 AND seq > $2
-       ORDER BY seq ASC`,
-      [matchId, since]
-    );
-
-    res.json({ balls: result.rows.map((row) => mapBallRow(row)) });
+    const balls = await matchCache.getBallsSince(matchId, since);
+    res.json({ balls });
   } catch (err) {
     console.error('Get balls error:', err);
     res.status(500).json({ error: 'Failed to load balls' });
@@ -136,25 +134,22 @@ matchesRouter.post('/:id/predictions', requireAuth, async (req, res) => {
       return;
     }
 
-    // Lock check: closed as soon as the first ball of that over exists in the current cycle
-    const startedRes = await pool.query(
-      `SELECT 1 FROM balls
-       WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_num = $4
-       LIMIT 1`,
-      [matchId, match.current_cycle, innings, over]
-    );
-
-    if (startedRes.rows.length > 0) {
-      res.status(409).json({ error: 'Predictions for this over are locked' });
-      return;
-    }
-
+    // Atomic over-lock check + insert: eliminates race if a ball starts the over concurrently
     const insertRes = await pool.query(
       `INSERT INTO predictions (user_id, match_id, cycle, innings, over_num, bucket)
-       VALUES ($1, $2, $3, $4, $5, $6)
+       SELECT $1, $2, $3, $4, $5, $6
+       WHERE NOT EXISTS (
+         SELECT 1 FROM balls
+         WHERE match_id = $2 AND cycle = $3 AND innings = $4 AND over_num = $5
+       )
        RETURNING id, user_id, match_id, cycle, innings, over_num, bucket, points, locked, scored, created_at`,
       [req.user!.id, matchId, match.current_cycle, innings, over, bucket]
     );
+
+    if (insertRes.rows.length === 0) {
+      res.status(409).json({ error: 'Predictions for this over are locked' });
+      return;
+    }
 
     const row = insertRes.rows[0];
     res.status(201).json({
@@ -176,6 +171,10 @@ matchesRouter.post('/:id/predictions', requireAuth, async (req, res) => {
     const pgErr = err as { code?: string };
     if (pgErr.code === '23505') {
       res.status(409).json({ error: 'Only one prediction per fan per over is allowed' });
+      return;
+    }
+    if (pgErr.code === '23503') {
+      res.status(401).json({ error: 'User session is no longer valid; please log in again' });
       return;
     }
     console.error('Create prediction error:', err);
@@ -218,14 +217,16 @@ matchesRouter.get('/:id/predictions/me', requireAuth, async (req, res) => {
 });
 
 matchesRouter.get('/:id/leaderboard', async (req, res) => {
+  const matchId = paramId(req);
   try {
-    const match = await getMatchRow(paramId(req));
-    if (!match) {
+    const matchExists =
+      (await matchCache.getMatchSummaryCached(matchId)) ?? (await getMatchRow(matchId));
+    if (!matchExists) {
       res.status(404).json({ error: 'Match not found' });
       return;
     }
 
-    const leaderboard = await getLeaderboard(match.id);
+    const leaderboard = await matchCache.getLeaderboardCached(matchId, getLeaderboard);
     res.json({ leaderboard });
   } catch (err) {
     console.error('Leaderboard error:', err);
@@ -234,30 +235,36 @@ matchesRouter.get('/:id/leaderboard', async (req, res) => {
 });
 
 matchesRouter.get('/:id/chat', async (req, res) => {
+  const matchId = paramId(req);
   try {
-    const match = await getMatchRow(paramId(req));
-    if (!match) {
+    const matchExists =
+      (await matchCache.getMatchSummaryCached(matchId)) ?? (await getMatchRow(matchId));
+    if (!matchExists) {
       res.status(404).json({ error: 'Match not found' });
       return;
     }
 
-    const result = await pool.query(
-      `SELECT id, match_id, user_id, user_name, text, created_at
-       FROM chat_messages
-       WHERE match_id = $1
-       ORDER BY created_at DESC
-       LIMIT 50`,
-      [match.id]
-    );
-
-    const messages = result.rows.reverse().map((r) => ({
-      id: r.id,
-      matchId: r.match_id,
-      userId: r.user_id,
-      userName: r.user_name,
-      text: r.text,
-      createdAt: r.created_at,
-    }));
+    const messages = await matchCache.getChatCached(matchId, async (id) => {
+      const result = await pool.query(
+        `SELECT id, match_id, user_id, user_name, text, created_at
+         FROM chat_messages
+         WHERE match_id = $1
+         ORDER BY created_at DESC
+         LIMIT 50`,
+        [id]
+      );
+      return result.rows.reverse().map(
+        (r): CachedChatMessage => ({
+          id: String(r.id),
+          matchId: String(r.match_id),
+          userId: String(r.user_id),
+          userName: String(r.user_name),
+          text: String(r.text),
+          createdAt:
+            r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        })
+      );
+    });
 
     res.json({ messages });
   } catch (err) {
@@ -314,9 +321,15 @@ matchesRouter.post('/:id/chat', requireAuth, chatRateLimit, async (req, res) => 
         row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     };
 
+    matchCache.appendChatMessage(matchId, message);
     wsHub.broadcastEvent(matchId, { type: 'chat', message });
     res.status(201).json({ message });
-  } catch (err) {
+  } catch (err: unknown) {
+    const pgErr = err as { code?: string };
+    if (pgErr.code === '23503') {
+      res.status(401).json({ error: 'User session is no longer valid; please log in again' });
+      return;
+    }
     console.error('Post chat error:', err);
     res.status(500).json({ error: 'Failed to send chat message' });
   }

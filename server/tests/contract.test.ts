@@ -7,6 +7,7 @@ import { env } from '../src/config/env.js';
 import { initSchema, pool } from '../src/db/pool.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { resetRateLimits } from '../src/middleware/rateLimit.js';
+import { matchCache } from '../src/services/matchCache.js';
 import { emitNextBall } from '../src/services/simulator.js';
 import { wsHub } from '../src/services/wsHub.js';
 
@@ -42,6 +43,7 @@ before(async () => {
 
   await initSchema();
   await seedDatabase();
+  await matchCache.warmAllMatches();
   resetRateLimits();
 
   const app = createApp();
@@ -49,7 +51,7 @@ before(async () => {
   wsHub.attach(server);
 
   await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve());
+    server.listen(0, '127.0.0.1', 1024, () => resolve());
   });
   const addr = server.address() as { port: number };
   baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -79,7 +81,7 @@ after(async () => {
   await pool.end();
 });
 
-test('full API contract, 50-client WS fan-out, reconnect replay, predictions, chat & AI Q&A', async (t) => {
+test('full API contract, 500-client WS fan-out, HTTP burst, reconnect replay, predictions, chat & AI Q&A', async (t) => {
   if (!dbAvailable) {
     t.skip('PostgreSQL is not reachable at DATABASE_URL');
     return;
@@ -141,6 +143,13 @@ test('full API contract, 50-client WS fan-out, reconnect replay, predictions, ch
   assert.equal(adminSim.status, 200);
   assert.ok(adminSim.body.ball?.seq > 0);
 
+  const meValid = await jsonFetch('/api/auth/me', {}, adminToken);
+  assert.equal(meValid.status, 200);
+  assert.equal(meValid.body.user.role, 'admin');
+
+  const meTampered = await jsonFetch('/api/auth/me', {}, `${adminToken}tamper`);
+  assert.equal(meTampered.status, 401);
+
   // 4. GET /api/matches and /balls?since=
   const matchesRes = await jsonFetch('/api/matches');
   assert.equal(matchesRes.status, 200);
@@ -151,49 +160,69 @@ test('full API contract, 50-client WS fan-out, reconnect replay, predictions, ch
   assert.equal(ballsBefore.status, 200);
   const latestSeq = ballsBefore.body.balls.at(-1).seq as number;
 
-  // 5. 50 concurrent WebSocket clients receive new ball within < 1 second
-  const clientCount = 50;
+  // 5. 500 concurrent WebSocket clients + concurrent HTTP burst (served cleanly within < 1 second)
+  const clientCount = 500;
   const sockets: WebSocket[] = [];
   const receivedPromises: Array<Promise<{ seq: number; receivedAt: number }>> = [];
+  const wsTimeouts: NodeJS.Timeout[] = [];
 
-  for (let i = 0; i < clientCount; i += 1) {
-    const ws = trackSocket(new WebSocket(`${wsBaseUrl}/ws?matchId=demo`));
-    sockets.push(ws);
-    receivedPromises.push(
-      new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error(`Client ${i} timed out`)), 5000);
-        ws.on('message', (raw) => {
-          const msg = JSON.parse(raw.toString());
-          if (msg.type === 'ball' && msg.seq > latestSeq) {
-            clearTimeout(timeout);
-            resolve({ seq: msg.seq, receivedAt: Date.now() });
-          }
-        });
-      })
-    );
+  for (let batchStart = 0; batchStart < clientCount; batchStart += 50) {
+    const batchOpenPromises: Array<Promise<void>> = [];
+    const batchEnd = Math.min(clientCount, batchStart + 50);
+    for (let i = batchStart; i < batchEnd; i += 1) {
+      const ws = trackSocket(new WebSocket(`${wsBaseUrl}/ws?matchId=demo`));
+      sockets.push(ws);
+      batchOpenPromises.push(
+        new Promise<void>((resolve, reject) => {
+          ws.once('open', () => resolve());
+          ws.once('error', reject);
+        })
+      );
+      receivedPromises.push(
+        new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error(`Client ${i} timed out`)), 10000);
+          wsTimeouts.push(timeout);
+          ws.on('message', (raw) => {
+            const msg = JSON.parse(raw.toString());
+            if (msg.type === 'ball' && msg.seq > latestSeq) {
+              clearTimeout(timeout);
+              resolve({ seq: msg.seq, receivedAt: Date.now() });
+            }
+          });
+        })
+      );
+    }
+    await Promise.all(batchOpenPromises);
   }
 
-  await Promise.all(
-    sockets.map(
-      (ws) =>
-        new Promise<void>((resolve, reject) => {
-          ws.on('open', () => resolve());
-          ws.on('error', reject);
-        })
-    )
+  // Concurrent HTTP read burst while all 500 WS clients are connected live
+  const httpBurst = await Promise.all(
+    Array.from({ length: 150 }, (_, idx) => {
+      const path =
+        idx % 3 === 0
+          ? '/api/matches'
+          : idx % 3 === 1
+            ? `/api/matches/demo/balls?since=${Math.max(0, latestSeq - 10)}`
+            : '/api/matches/demo/leaderboard';
+      return jsonFetch(path);
+    })
   );
+  for (const r of httpBurst) {
+    assert.equal(r.status, 200);
+  }
 
-  const simFor50 = await jsonFetch('/api/matches/demo/simulate', { method: 'POST' }, adminToken);
-  assert.equal(simFor50.status, 200);
-  const targetSeq = simFor50.body.ball.seq as number;
+  const simFor500 = await jsonFetch('/api/matches/demo/simulate', { method: 'POST' }, adminToken);
+  assert.equal(simFor500.status, 200);
+  const targetSeq = simFor500.body.ball.seq as number;
 
   const deliveries = await Promise.all(receivedPromises);
+  for (const t of wsTimeouts) clearTimeout(t);
   const recvTimes = deliveries.map((d) => d.receivedAt);
   const fanOutSpreadMs = Math.max(...recvTimes) - Math.min(...recvTimes);
   for (const d of deliveries) {
     assert.equal(d.seq, targetSeq);
   }
-  assert.ok(fanOutSpreadMs < 1000, `Expected <1000ms WS fan-out spread across 50 clients, got ${fanOutSpreadMs}ms`);
+  assert.ok(fanOutSpreadMs < 1000, `Expected <1000ms WS fan-out spread across 500 clients, got ${fanOutSpreadMs}ms`);
   for (const ws of sockets) ws.close();
 
   // 6. Reconnect replay with since=<seq> + concurrent live ball (no gaps, no duplicates)

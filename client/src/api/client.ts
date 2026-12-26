@@ -61,6 +61,10 @@ export const api = {
     });
   },
 
+  me(token: string) {
+    return request<{ user: User }>('/api/auth/me', {}, token);
+  },
+
   getMatches() {
     return request<{ matches: MatchSummary[] }>('/api/matches');
   },
