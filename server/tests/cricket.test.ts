@@ -115,10 +115,61 @@ test('AI grounded Q&A numeric guardrails detect invented statistics', () => {
   const factsJson = JSON.stringify(summary);
 
   assert.equal(hasUnverifiedNumbers('V. Kohli has 10 runs off 2 balls.', factsJson), false);
+  assert.equal(hasUnverifiedNumbers('V. Kohli has strike rate 500.0.', factsJson), false);
   assert.equal(hasUnverifiedNumbers('V. Kohli has 99 runs off 2 balls.', factsJson), true);
 
   const det = answerFromFactsDeterministically('Who is the top scorer?', summary, balls);
   assert.ok(det && det.includes('V. Kohli') && det.includes('10'));
+});
+
+test('Ask the Match handles player-specific, team-specific, and unknown-player queries accurately', () => {
+  const matchRow: MatchRow = {
+    id: 'demo',
+    team_a: 'India XI',
+    team_b: 'Australia XI',
+    status: 'live',
+    current_innings: 2,
+    current_cycle: 1,
+    overs_per_innings: 50,
+  };
+  const balls: BallRecord[] = [
+    makeBall({ seq: 1, innings: 1, batter: 'V. Kohli', bowler: 'M. Starc', runsOffBat: 4, ballInOver: 1 }),
+    makeBall({ seq: 2, innings: 1, batter: 'V. Kohli', bowler: 'M. Starc', runsOffBat: 6, ballInOver: 2 }),
+    makeBall({
+      seq: 3,
+      innings: 2,
+      batter: 'G. Maxwell',
+      bowler: 'J. Bumrah',
+      runsOffBat: 6,
+      ballInOver: 1,
+    }),
+    makeBall({
+      seq: 4,
+      innings: 2,
+      batter: 'G. Maxwell',
+      bowler: 'J. Bumrah',
+      runsOffBat: 4,
+      isWicket: true,
+      wicketType: 'bowled',
+      ballInOver: 2,
+    }),
+  ];
+  const summary = buildMatchSummary(matchRow, balls);
+
+  const maxwellScore = answerFromFactsDeterministically('Glenn Maxwell score', summary, balls);
+  assert.ok(maxwellScore && maxwellScore.includes('G. Maxwell') && maxwellScore.includes('10 run(s)'));
+
+  const smithScore = answerFromFactsDeterministically('Steve Smith score', summary, balls);
+  assert.ok(smithScore && smithScore.includes('S. Smith') && smithScore.includes('has not batted yet'));
+
+  const bumrahWickets = answerFromFactsDeterministically('Jasprit Bumrah wickets', summary, balls);
+  assert.ok(bumrahWickets && bumrahWickets.includes('J. Bumrah') && bumrahWickets.includes('1 wicket(s)'));
+
+  const indiaScore = answerFromFactsDeterministically('India score', summary, balls);
+  assert.ok(indiaScore && indiaScore.includes('India XI') && indiaScore.includes('10/0'));
+
+  const unknownPlayer = answerFromFactsDeterministically('MS Dhoni score', summary, balls);
+  assert.ok(unknownPlayer && /don't have that data/i.test(unknownPlayer));
 });
 
 test('keyword moderation blocks abuse and commentary fallback stays crisp', () => {

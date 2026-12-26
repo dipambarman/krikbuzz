@@ -36,32 +36,49 @@ export function generateFallbackCommentary(ball: BallRecord): string {
   return `${overLabel} ${ball.batter} nudges ${ball.bowler} for ${ball.runsOffBat} run${ball.runsOffBat > 1 ? 's' : ''}.`;
 }
 
+let lastCommentaryLlmAt = 0;
+const COMMENTARY_MIN_INTERVAL_MS = 12_000;
+
+function shouldCallLlmForCommentary(ball: BallRecord): boolean {
+  if (ball.isWicket || ball.runsOffBat === 6 || ball.runsOffBat === 4) {
+    return true;
+  }
+  const now = Date.now();
+  if (now - lastCommentaryLlmAt >= COMMENTARY_MIN_INTERVAL_MS) {
+    return true;
+  }
+  return false;
+}
+
 export function scheduleBallCommentary(ball: BallRecord): void {
   void (async () => {
     let commentary = '';
 
-    const systemPrompt =
-      'You are a crisp live cricket commentator. Write exactly ONE vivid single-line commentary sentence based ONLY on the JSON delivery data provided. Never invent match totals, team names, scores, or statistics not present in the input.';
-    const userPrompt = JSON.stringify({
-      over: ball.over,
-      ballInOver: ball.ballInOver,
-      batter: ball.batter,
-      bowler: ball.bowler,
-      runsOffBat: ball.runsOffBat,
-      extrasType: ball.extrasType,
-      extrasRuns: ball.extrasRuns,
-      isWicket: ball.isWicket,
-      wicketType: ball.wicketType,
-      isLegal: ball.isLegal,
-    });
+    if (shouldCallLlmForCommentary(ball)) {
+      lastCommentaryLlmAt = Date.now();
+      const systemPrompt =
+        'You are a crisp live cricket commentator. Write exactly ONE vivid single-line commentary sentence based ONLY on the JSON delivery data provided. Never invent match totals, team names, scores, or statistics not present in the input.';
+      const userPrompt = JSON.stringify({
+        over: ball.over,
+        ballInOver: ball.ballInOver,
+        batter: ball.batter,
+        bowler: ball.bowler,
+        runsOffBat: ball.runsOffBat,
+        extrasType: ball.extrasType,
+        extrasRuns: ball.extrasRuns,
+        isWicket: ball.isWicket,
+        wicketType: ball.wicketType,
+        isLegal: ball.isLegal,
+      });
 
-    try {
-      const llm = await generateLlmText(systemPrompt, userPrompt);
-      if (llm?.text) {
-        commentary = llm.text.replace(/\s+/g, ' ').trim();
+      try {
+        const llm = await generateLlmText(systemPrompt, userPrompt);
+        if (llm?.text) {
+          commentary = llm.text.replace(/\s+/g, ' ').trim();
+        }
+      } catch {
+        // Fallback below
       }
-    } catch {
-      // Fallback below
     }
 
     if (!commentary) {

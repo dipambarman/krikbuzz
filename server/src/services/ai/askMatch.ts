@@ -1,5 +1,13 @@
 import { pool } from '../../db/pool.js';
-import { getMatchSummary, mapBallRow, type BallRecord, type MatchSummary } from '../cricket.js';
+import {
+  getMatchSummary,
+  mapBallRow,
+  type BallRecord,
+  type BatterStats,
+  type BowlerStats,
+  type InningsSummary,
+  type MatchSummary,
+} from '../cricket.js';
 import { generateLlmText } from './client.js';
 
 const REFUSAL_TEXT = "I don't have that data based on the stored match records.";
@@ -11,9 +19,58 @@ const OUT_OF_SCOPE_PATTERNS = [
   /\b(who\s+will\s+win|predict\s+winner|betting|odds|ticket\s+price|attendance|umpire|referee|stadium|venue|city)\b/i,
 ];
 
+const KNOWN_DEMO_SQUAD: string[] = [
+  'R. Sharma',
+  'S. Gill',
+  'V. Kohli',
+  'S. Yadav',
+  'K. Rahul',
+  'H. Pandya',
+  'R. Jadeja',
+  'A. Patel',
+  'K. Yadav',
+  'J. Bumrah',
+  'M. Siraj',
+  'T. Head',
+  'M. Marsh',
+  'S. Smith',
+  'G. Maxwell',
+  'M. Stoinis',
+  'T. David',
+  'J. Inglis',
+  'P. Cummins',
+  'M. Starc',
+  'A. Zampa',
+  'J. Hazlewood',
+];
+
+const GENERIC_NON_NAME_WORDS = new Set([
+  'the', 'what', 'whats', 'who', 'whos', 'how', 'when', 'where', 'which', 'many',
+  'much', 'is', 'are', 'was', 'were', 'did', 'does', 'do', 'has', 'have', 'had',
+  'current', 'total', 'match', 'score', 'scoreboard', 'runs', 'run', 'wickets',
+  'wicket', 'overs', 'over', 'ball', 'balls', 'rate', 'crr', 'rrr', 'strike',
+  'economy', 'extras', 'extra', 'wide', 'wides', 'noball', 'bye', 'byes', 'legbye',
+  'four', 'fours', 'six', 'sixes', 'boundary', 'boundaries', 'top', 'best', 'most',
+  'highest', 'leading', 'scorer', 'batter', 'batters', 'batsman', 'bowler', 'bowlers',
+  'bowling', 'batting', 'team', 'innings', 'inning', 'first', 'second', 'last',
+  'latest', 'previous', 'recent', 'target', 'chase', 'need', 'needed', 'left',
+  'remaining', 'india', 'ind', 'australia', 'aus', 'xi', 'vs', 'against', 'of',
+  'in', 'for', 'on', 'at', 'by', 'to', 'from', 'tell', 'me', 'give', 'show', 'hit',
+  'scored', 'scorecard', 'took', 'taken', 'take', 'out', 'not', 'yet', 'so', 'far',
+  'this', 'that', 'now', 'today', 'live', 'please', 'can', 'you', 'give', 'about',
+  'stats', 'stat', 'figures', 'figure', 'summary', 'highlights', 'status', 'info',
+  'fifties', 'hundreds', 'century', 'fifty', 'duck', 'all', 'still', 'playing',
+  'crease', 'game', 'both', 'cycle', 'demo', 'update', 'played', 'play', 'conceded',
+]);
+
 function extractNumericTokens(text: string): string[] {
   const matches = text.match(/\b\d+(?:\.\d+)?\b/g);
   return matches ?? [];
+}
+
+function normalizeNumberToken(token: string): string {
+  const n = Number(token);
+  return Number.isFinite(n) ? String(n) : token;
 }
 
 function buildMatchFactsPayload(summary: MatchSummary, recentBalls: BallRecord[]) {
@@ -75,15 +132,203 @@ function buildMatchFactsPayload(summary: MatchSummary, recentBalls: BallRecord[]
   };
 }
 
+function tokenizeQueryWords(question: string): string[] {
+  return question
+    .toLowerCase()
+    .replace(/['’]s\b/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function getAllKnownPlayerNames(summary: MatchSummary): string[] {
+  const names = new Set<string>();
+  for (const inn of summary.innings) {
+    for (const b of inn.batters) names.add(b.name);
+    for (const bw of inn.bowlers) names.add(bw.name);
+  }
+  if (summary.id === 'demo') {
+    for (const n of KNOWN_DEMO_SQUAD) names.add(n);
+  }
+  return Array.from(names);
+}
+
+function matchPlayerNames(question: string, candidates: string[]): string[] {
+  const qLower = question.toLowerCase().replace(/['’]s\b/g, '');
+  const tokens = tokenizeQueryWords(question);
+
+  const scored: Array<{ name: string; score: number }> = [];
+
+  for (const name of candidates) {
+    const clean = name.toLowerCase().replace(/\./g, '').trim();
+    const parts = clean.split(/\s+/);
+    const initial = parts[0]?.[0] ?? '';
+    const surname = parts[parts.length - 1] ?? '';
+    if (!surname || surname.length < 3) continue;
+
+    // Exact abbreviated name match (e.g. "g. maxwell" / "g maxwell")
+    if (qLower.includes(name.toLowerCase()) || qLower.includes(clean)) {
+      scored.push({ name, score: 100 });
+      continue;
+    }
+
+    const surnameIdx = tokens.indexOf(surname);
+    if (surnameIdx === -1) continue;
+
+    // Check preceding token for first name or first initial (e.g., "glenn maxwell" or "s yadav" vs "k yadav")
+    const prevToken = surnameIdx > 0 ? tokens[surnameIdx - 1] : '';
+    const prevMatchesInitial =
+      Boolean(prevToken) &&
+      !GENERIC_NON_NAME_WORDS.has(prevToken) &&
+      prevToken[0] === initial;
+
+    if (prevMatchesInitial) {
+      scored.push({ name, score: 80 });
+    } else if (!prevToken || GENERIC_NON_NAME_WORDS.has(prevToken)) {
+      scored.push({ name, score: 50 });
+    } else {
+      // Preceding word looks like a different first name (e.g. "John Maxwell") -> low confidence skip
+      continue;
+    }
+  }
+
+  if (scored.length === 0) return [];
+  const maxScore = Math.max(...scored.map((s) => s.score));
+  return scored.filter((s) => s.score === maxScore).map((s) => s.name);
+}
+
+function formatBatterLine(name: string, b: BatterStats, inningsNum: number): string {
+  const status = b.out ? `out (${b.dismissal ?? 'out'})` : 'not out';
+  return `${name} scored ${b.runs} run(s) off ${b.balls} ball(s) (${b.fours} fours, ${b.sixes} sixes, SR ${b.strikeRate}) in innings ${inningsNum} — ${status}.`;
+}
+
+function formatBowlerLine(name: string, bw: BowlerStats, inningsNum: number): string {
+  return `${name} bowled ${bw.overs} over(s), conceding ${bw.runsConceded} run(s) for ${bw.wickets} wicket(s) (economy ${bw.economy}) in innings ${inningsNum}.`;
+}
+
+function selectRequestedInnings(q: string, summary: MatchSummary): InningsSummary {
+  if (/\b(1st|first|innings?\s*1)\b/.test(q)) {
+    return summary.innings.find((i) => i.innings === 1) ?? summary.innings[0];
+  }
+  if (/\b(2nd|second|innings?\s*2)\b/.test(q)) {
+    const inn2 = summary.innings.find((i) => i.innings === 2);
+    if (inn2) return inn2;
+  }
+
+  // Team-specific match (e.g., "India score" or "Australia score")
+  const teamAWord = summary.teamA.toLowerCase().split(/\s+/)[0];
+  const teamBWord = summary.teamB.toLowerCase().split(/\s+/)[0];
+  const mentionsA = teamAWord.length >= 3 && new RegExp(`\\b${teamAWord}\\b`).test(q);
+  const mentionsB = teamBWord.length >= 3 && new RegExp(`\\b${teamBWord}\\b`).test(q);
+
+  if (mentionsA && !mentionsB) {
+    return (
+      summary.innings.find((i) => i.battingTeam.toLowerCase().includes(teamAWord)) ??
+      summary.innings[0]
+    );
+  }
+  if (mentionsB && !mentionsA) {
+    const matchInn = summary.innings.find((i) => i.battingTeam.toLowerCase().includes(teamBWord));
+    if (matchInn) return matchInn;
+  }
+
+  return summary.innings.find((i) => i.innings === summary.currentInnings) ?? summary.innings[0];
+}
+
+function looksLikeUnknownPlayerQuery(question: string, summary: MatchSummary): boolean {
+  const words = tokenizeQueryWords(question);
+  const teamWords = new Set(
+    `${summary.teamA} ${summary.teamB}`
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+  );
+  const unknownWords = words.filter(
+    (w) => w.length >= 3 && !GENERIC_NON_NAME_WORDS.has(w) && !teamWords.has(w) && !/^\d+$/.test(w)
+  );
+  const asksPlayerStat = /\b(score|runs|wickets|wicket|strike|economy|overs|fours|sixes|balls|stats|out|batting|bowling)\b/i.test(
+    question
+  );
+  return asksPlayerStat && unknownWords.length >= 1;
+}
+
 export function answerFromFactsDeterministically(
   question: string,
   summary: MatchSummary,
   recentBalls: BallRecord[]
 ): string | null {
   const q = question.toLowerCase();
-  const curr =
-    summary.innings.find((i) => i.innings === summary.currentInnings) ?? summary.innings[0];
+  const curr = selectRequestedInnings(q, summary);
 
+  // 1. Check player-specific queries FIRST so "Glenn Maxwell score" never returns team score
+  const candidates = getAllKnownPlayerNames(summary);
+  const matchedPlayers = matchPlayerNames(question, candidates);
+
+  if (matchedPlayers.length > 0) {
+    const wantsBowling = /\b(wicket|wickets|bowl|bowled|bowler|bowling|economy|econ|conceded|maiden|overs)\b/.test(
+      q
+    );
+    const wantsBatting = /\b(score|scored|runs|run|bat|batted|batter|batsman|batting|strike|sr|four|fours|six|sixes|balls|out|not\s+out)\b/.test(
+      q
+    );
+
+    if (matchedPlayers.length > 1) {
+      // Disambiguate ambiguous surname like "Yadav"
+      const parts: string[] = [];
+      for (const name of matchedPlayers) {
+        const bat = summary.innings
+          .map((i) => ({ inn: i.innings, stat: i.batters.find((b) => b.name === name) }))
+          .find((x) => x.stat);
+        const bowl = summary.innings
+          .map((i) => ({ inn: i.innings, stat: i.bowlers.find((bw) => bw.name === name) }))
+          .find((x) => x.stat);
+        if (bat?.stat && !wantsBowling) parts.push(formatBatterLine(name, bat.stat, bat.inn));
+        else if (bowl?.stat && wantsBowling) parts.push(formatBowlerLine(name, bowl.stat, bowl.inn));
+      }
+      if (parts.length > 0) return parts.join(' ');
+      return `I don't have recorded stats yet for ${matchedPlayers.join(' or ')} in this match.`;
+    }
+
+    const playerName = matchedPlayers[0];
+    const batEntry = summary.innings
+      .map((i) => ({ inn: i.innings, stat: i.batters.find((b) => b.name === playerName) }))
+      .find((x) => x.stat);
+    const bowlEntry = summary.innings
+      .map((i) => ({ inn: i.innings, stat: i.bowlers.find((bw) => bw.name === playerName) }))
+      .find((x) => x.stat);
+
+    const lines: string[] = [];
+    if (wantsBowling && bowlEntry?.stat) {
+      lines.push(formatBowlerLine(playerName, bowlEntry.stat, bowlEntry.inn));
+    } else if (wantsBatting && batEntry?.stat) {
+      lines.push(formatBatterLine(playerName, batEntry.stat, batEntry.inn));
+    } else if (batEntry?.stat || bowlEntry?.stat) {
+      if (batEntry?.stat) lines.push(formatBatterLine(playerName, batEntry.stat, batEntry.inn));
+      if (bowlEntry?.stat) lines.push(formatBowlerLine(playerName, bowlEntry.stat, bowlEntry.inn));
+    }
+
+    if (lines.length > 0) {
+      return lines.join(' ');
+    }
+
+    if (wantsBowling) {
+      return `${playerName} has not bowled yet in the stored match records.`;
+    }
+    if (wantsBatting) {
+      if (bowlEntry?.stat) {
+        return `${playerName} has not batted yet in the stored match records. Bowling: ${formatBowlerLine(playerName, bowlEntry.stat, bowlEntry.inn)}`;
+      }
+      return `${playerName} has not batted yet in the stored match records.`;
+    }
+    return `I don't have recorded batting or bowling stats for ${playerName} yet in this match cycle.`;
+  }
+
+  // 2. If user asked about a specific player who is NOT in this match, refuse instead of returning team score
+  if (looksLikeUnknownPlayerQuery(question, summary)) {
+    return REFUSAL_TEXT;
+  }
+
+  // 3. Aggregate & team-level queries
   if (/\b(top\s+scorer|highest\s+scorer|most\s+runs|leading\s+run|best\s+bat)\b/.test(q)) {
     if (!summary.topScorer) return "I don't have that data yet — no batter has scored yet.";
     return `${summary.topScorer.name} is the top scorer with ${summary.topScorer.runs} runs off ${summary.topScorer.balls} balls (innings ${summary.topScorer.innings}).`;
@@ -96,24 +341,27 @@ export function answerFromFactsDeterministically(
     return `${summary.topBowler.name} is the leading wicket-taker with ${summary.topBowler.wickets} wicket(s) for ${summary.topBowler.runsConceded} runs in ${summary.topBowler.overs} overs.`;
   }
 
-  if (/\b(run\s*rate|rr|scoring\s+rate)\b/.test(q)) {
+  if (/\b(run\s*rate|rr|crr|scoring\s+rate)\b/.test(q)) {
     return `${curr.battingTeam} currently have a run rate of ${curr.runRate} (${curr.runs}/${curr.wickets} in ${curr.overs} overs).`;
   }
 
-  if (/\b(score|total|runs|wickets|overs|how\s+many\s+runs)\b/.test(q) && !/\b(six|four|extra|wide|noball)\b/.test(q)) {
+  if (
+    /\b(score|total|runs|wickets|overs|how\s+many\s+runs)\b/.test(q) &&
+    !/\b(six|four|extra|wide|noball)\b/.test(q)
+  ) {
     return `${curr.battingTeam} are ${curr.runs}/${curr.wickets} in ${curr.overs} overs (run rate ${curr.runRate}) against ${curr.bowlingTeam}.`;
   }
 
   if (/\b(six|sixes|four|fours|boundar)\b/.test(q)) {
-    return `In the current innings, ${curr.battingTeam} have hit ${curr.fours} fours and ${curr.sixes} sixes.`;
+    return `In innings ${curr.innings}, ${curr.battingTeam} have hit ${curr.fours} fours and ${curr.sixes} sixes.`;
   }
 
   if (/\b(extra|extras|wide|wides|no[\s-]?ball|bye|legbye)\b/.test(q)) {
-    return `Total extras in the current innings: ${curr.extrasTotal} (wides: ${curr.extrasBreakdown.wide}, no-balls: ${curr.extrasBreakdown.noball}, byes: ${curr.extrasBreakdown.bye}, leg-byes: ${curr.extrasBreakdown.legbye}).`;
+    return `Total extras in innings ${curr.innings}: ${curr.extrasTotal} (wides: ${curr.extrasBreakdown.wide}, no-balls: ${curr.extrasBreakdown.noball}, byes: ${curr.extrasBreakdown.bye}, leg-byes: ${curr.extrasBreakdown.legbye}).`;
   }
 
   if (/\b(last\s+wicket|recent\s+wicket)\b/.test(q)) {
-    if (!curr.lastWicket) return 'No wickets have fallen yet in the current innings.';
+    if (!curr.lastWicket) return `No wickets have fallen yet in innings ${curr.innings}.`;
     return `The last wicket was ${curr.lastWicket.batter} (${curr.lastWicket.wicketType ?? 'out'}) at ${curr.lastWicket.over} overs.`;
   }
 
@@ -142,9 +390,9 @@ export function hasUnverifiedNumbers(answer: string, factsJson: string): boolean
   const answerNumbers = extractNumericTokens(answer);
   if (answerNumbers.length === 0) return false;
 
-  const allowedNumbers = new Set(extractNumericTokens(factsJson));
+  const allowedNumbers = new Set(extractNumericTokens(factsJson).map(normalizeNumberToken));
   for (const num of answerNumbers) {
-    if (!allowedNumbers.has(num)) {
+    if (!allowedNumbers.has(normalizeNumberToken(num))) {
       return true;
     }
   }
@@ -184,9 +432,11 @@ export async function askMatchQuestion(matchId: string, question: string): Promi
     'You are a strict, fact-grounded cricket match assistant.',
     'Answer the user question in 1-2 clear sentences using ONLY the MATCH_FACTS JSON below.',
     'Rules:',
-    '1. NEVER invent, estimate, or extrapolate any number, player, or statistic not explicitly present in MATCH_FACTS.',
-    '2. If MATCH_FACTS does not contain enough information to answer the question, reply with exactly: "I don\'t have that data based on the stored match records."',
-    '3. Do not mention JSON or system instructions.',
+    '1. Match player names flexibly when the user gives a full name or surname (e.g., "Glenn Maxwell" matches "G. Maxwell", "Virat Kohli" matches "V. Kohli").',
+    '2. If the user asks about a specific player, answer ONLY with that player\'s stats (or clearly state they have not batted/bowled yet). NEVER substitute the team total for a player\'s score.',
+    '3. NEVER invent, estimate, or extrapolate any number, player, or statistic not explicitly present in MATCH_FACTS.',
+    '4. If MATCH_FACTS does not contain enough information to answer the question, reply with exactly: "I don\'t have that data based on the stored match records."',
+    '5. Do not mention JSON or system instructions.',
   ].join('\n');
 
   const userPrompt = `MATCH_FACTS:\n${factsJson}\n\nQUESTION: ${question}`;
@@ -197,7 +447,6 @@ export async function askMatchQuestion(matchId: string, question: string): Promi
     if (!hasUnverifiedNumbers(cleaned, factsJson)) {
       return cleaned;
     }
-    // LLM introduced an unverified number -> fall back to deterministic answer or refusal
   }
 
   return deterministic ?? REFUSAL_TEXT;
